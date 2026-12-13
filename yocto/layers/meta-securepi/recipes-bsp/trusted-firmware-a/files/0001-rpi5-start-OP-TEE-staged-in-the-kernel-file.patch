@@ -2,9 +2,9 @@ From: Ahmed Abdeldayem <ahmed.mo.abdeldayem@gmail.com>
 Subject: [PATCH] rpi5: start OP-TEE staged in the kernel file
 
 There is no BL2 on the Raspberry Pi 5 to load a BL32, and the GPU firmware
-only keeps the first 512 KiB of the armstub. Stage OP-TEE in the file the
-firmware loads as the kernel and let BL31 copy it to secure DRAM and
-register it as the BL32 entry point.
+places the kernel image at 0x80000, right after 512 KiB of armstub. Stage
+OP-TEE in the file the firmware loads as the kernel and let BL31 copy it
+to secure DRAM and register it as the BL32 entry point.
 
 Upstream-Status: Inappropriate [Raspberry Pi 5 specific, no secure memory isolation]
 ---
@@ -65,10 +65,10 @@ diff -ruN a/plat/rpi/rpi5/platform.mk b/plat/rpi/rpi5/platform.mk
    $(error Error: AArch32 not supported on rpi5)
  endif
  
-+# The GPU firmware only keeps the first 512 KiB of the armstub (0x0-0x7ffff),
-+# so OP-TEE cannot be appended to it. It is staged 1 MiB into the kernel file
-+# instead (kernel_address 0x200000) and copied to RPI_OPTEE_LOAD_BASE, which
-+# must match OP-TEE's CFG_TZDRAM_START.
++# The GPU firmware places the kernel image at 0x80000, over anything in the
++# armstub past 512 KiB, so OP-TEE cannot be appended to it. It is staged 1 MiB
++# into the kernel file instead (kernel_address 0x200000) and copied to
++# RPI_OPTEE_LOAD_BASE, which must match OP-TEE's CFG_TZDRAM_START.
 +ifeq (${SPD},opteed)
 +RPI_OPTEE_IMAGE_BASE	?= 0x300000
 +RPI_OPTEE_IMAGE_SIZE	?= 0x100000

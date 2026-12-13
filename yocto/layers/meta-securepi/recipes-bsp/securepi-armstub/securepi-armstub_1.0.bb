@@ -1,9 +1,11 @@
 # Secure world boot files for the Raspberry Pi 5: TF-A BL31 and OP-TEE.
 #
 # The GPU firmware loads one armstub file to address 0 (armstub= in
-# config.txt) and starts all CPUs in it, but only keeps its first 512 KiB.
-# There is no BL2 stage to load OP-TEE, so it is staged in the kernel file
-# instead, which the firmware loads whole to kernel_address (0x200000):
+# config.txt) and starts all CPUs in it. It also places the kernel image at
+# 0x80000 (BL31 starts U-Boot there), so anything in the armstub past 512 KiB
+# is overwritten. There is no BL2 stage to load OP-TEE, so it is staged in the
+# kernel file instead, which the firmware loads whole to kernel_address
+# (0x200000):
 #
 #   bl31.bin           0x000000  BL31 (the armstub, deployed by TF-A)
 #   kernel_2712.img    0x200000  U-Boot
@@ -25,7 +27,7 @@ inherit deploy nopackages
 # in the TF-A patch
 OPTEE_IMAGE_OFFSET = "1048576"
 OPTEE_IMAGE_MAX = "1048576"
-# The firmware keeps only this much of the armstub
+# The kernel image is placed at 0x80000, right after this much armstub
 ARMSTUB_MAX = "524288"
 
 do_deploy[depends] += " \
