@@ -16,7 +16,7 @@ SRCBRANCH = "lts-v2.12"
 LIC_FILES_CHKSUM += "file://docs/license.rst;md5=0aa74f105b29dcbf98ab77ba0b4eb8d0"
 
 FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
-SRC_URI += "file://0001-rpi5-start-OP-TEE-appended-to-the-armstub.patch"
+SRC_URI += "file://0001-rpi5-start-OP-TEE-staged-in-the-kernel-file.patch"
 
 COMPATIBLE_MACHINE = "raspberrypi5"
 

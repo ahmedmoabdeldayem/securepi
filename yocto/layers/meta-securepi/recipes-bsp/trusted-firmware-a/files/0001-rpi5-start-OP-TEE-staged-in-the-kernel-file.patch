@@ -1,14 +1,14 @@
 From: Ahmed Abdeldayem <ahmed.mo.abdeldayem@gmail.com>
-Subject: [PATCH] rpi5: start OP-TEE appended to the armstub
+Subject: [PATCH] rpi5: start OP-TEE staged in the kernel file
 
-The Raspberry Pi 5 GPU firmware loads a single armstub file and there is
-no BL2 to load a BL32. Pack OP-TEE into the armstub after BL31 and let
-BL31 copy it to secure DRAM and register it as the BL32 entry point.
+There is no BL2 on the Raspberry Pi 5 to load a BL32, and the GPU firmware
+only keeps the first 512 KiB of the armstub. Stage OP-TEE in the file the
+firmware loads as the kernel and let BL31 copy it to secure DRAM and
+register it as the BL32 entry point.
 
 Upstream-Status: Inappropriate [Raspberry Pi 5 specific, no secure memory isolation]
 ---
-diff --git a/plat/rpi/common/rpi4_bl31_setup.c b/plat/rpi/common/rpi4_bl31_setup.c
-index a7228fd4f..53900c834 100644
+diff -ruN a/plat/rpi/common/rpi4_bl31_setup.c b/plat/rpi/common/rpi4_bl31_setup.c
 --- a/plat/rpi/common/rpi4_bl31_setup.c
 +++ b/plat/rpi/common/rpi4_bl31_setup.c
 @@ -7,6 +7,7 @@
@@ -19,16 +19,17 @@ index a7228fd4f..53900c834 100644
  
  #include <arch_helpers.h>
  #include <common/bl_common.h>
-@@ -132,6 +133,37 @@ void bl31_early_platform_setup2(u_register_t arg0, u_register_t arg1,
+@@ -132,6 +133,38 @@
  	/* Initialize the console to provide early debug support. */
  	rpi3_console_init();
  
 +#ifdef RPI_OPTEE_IMAGE_BASE
 +	/*
-+	 * The GPU firmware loads a single armstub file, so OP-TEE is appended
-+	 * to BL31 at RPI_OPTEE_IMAGE_BASE. Copy it to its link address in
-+	 * secure DRAM and pass the DTB in x2 (opteed takes it from arg3), so
-+	 * OP-TEE adds its reserved-memory and firmware nodes for Linux.
++	 * There is no BL2 to load a BL32. OP-TEE is staged inside the file the
++	 * GPU firmware loads as the kernel (U-Boot), at RPI_OPTEE_IMAGE_BASE.
++	 * Copy it to its link address in secure DRAM before anything runs from
++	 * there, and pass the DTB in x2 (opteed takes it from arg3), so OP-TEE
++	 * adds its reserved-memory and firmware nodes for Linux.
 +	 */
 +	INFO("rpi: OP-TEE image 0x%lx -> 0x%lx, DTB 0x%lx\n",
 +	     (unsigned long)RPI_OPTEE_IMAGE_BASE,
@@ -57,19 +58,19 @@ index a7228fd4f..53900c834 100644
  	bl33_image_ep_info.pc = plat_get_ns_image_entrypoint();
  	bl33_image_ep_info.spsr = rpi3_get_spsr_for_bl33_entry();
  	SET_SECURITY_STATE(bl33_image_ep_info.h.attr, NON_SECURE);
-diff --git a/plat/rpi/rpi5/platform.mk b/plat/rpi/rpi5/platform.mk
-index af8b81429..6f4a652e5 100644
+diff -ruN a/plat/rpi/rpi5/platform.mk b/plat/rpi/rpi5/platform.mk
 --- a/plat/rpi/rpi5/platform.mk
 +++ b/plat/rpi/rpi5/platform.mk
-@@ -107,6 +107,19 @@ ifeq (${ARCH},aarch32)
+@@ -107,6 +107,20 @@
    $(error Error: AArch32 not supported on rpi5)
  endif
  
-+# OP-TEE is appended to bl31.bin at RPI_OPTEE_IMAGE_BASE (right after
-+# BL31_LIMIT, so BL31 bss and stacks cannot overlap it) and copied to
-+# RPI_OPTEE_LOAD_BASE, which must match OP-TEE's CFG_TZDRAM_START.
++# The GPU firmware only keeps the first 512 KiB of the armstub (0x0-0x7ffff),
++# so OP-TEE cannot be appended to it. It is staged 1 MiB into the kernel file
++# instead (kernel_address 0x200000) and copied to RPI_OPTEE_LOAD_BASE, which
++# must match OP-TEE's CFG_TZDRAM_START.
 +ifeq (${SPD},opteed)
-+RPI_OPTEE_IMAGE_BASE	?= 0x80000
++RPI_OPTEE_IMAGE_BASE	?= 0x300000
 +RPI_OPTEE_IMAGE_SIZE	?= 0x100000
 +RPI_OPTEE_LOAD_BASE	?= 0x1D000000
 +

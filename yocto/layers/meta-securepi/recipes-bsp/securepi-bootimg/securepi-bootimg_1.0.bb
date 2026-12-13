@@ -117,11 +117,12 @@ do_deploy() {
         [ -f "${F}" ] && cp "${F}" "${STAGE}/"
     done
 
-    # armstub: TF-A BL31 + OP-TEE (armstub= in config.txt, see securepi.conf)
-    cp "${DEPLOY}/bl31-optee.bin" "${STAGE}/bl31-optee.bin"
+    # armstub: TF-A BL31 (armstub= in config.txt, see securepi.conf)
+    cp "${DEPLOY}/bl31.bin" "${STAGE}/bl31.bin"
 
-    # U-Boot binary (EEPROM looks for kernel_2712.img by default on RPi5)
-    cp "${DEPLOY}/u-boot.bin" "${STAGE}/kernel_2712.img"
+    # U-Boot with OP-TEE staged after it (EEPROM looks for kernel_2712.img
+    # by default on RPi5)
+    cp "${DEPLOY}/kernel_2712-optee.img" "${STAGE}/kernel_2712.img"
 
     # U-Boot device tree with embedded FIT signing public key
     cp "${DEPLOY}/u-boot.dtb" "${STAGE}/u-boot.dtb"
