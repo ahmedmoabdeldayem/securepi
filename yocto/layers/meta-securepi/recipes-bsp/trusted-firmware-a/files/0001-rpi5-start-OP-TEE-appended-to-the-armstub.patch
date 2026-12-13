@@ -19,7 +19,7 @@ index a7228fd4f..53900c834 100644
  
  #include <arch_helpers.h>
  #include <common/bl_common.h>
-@@ -132,6 +133,26 @@ void bl31_early_platform_setup2(u_register_t arg0, u_register_t arg1,
+@@ -132,6 +133,34 @@ void bl31_early_platform_setup2(u_register_t arg0, u_register_t arg1,
  	/* Initialize the console to provide early debug support. */
  	rpi3_console_init();
  
@@ -36,6 +36,14 @@ index a7228fd4f..53900c834 100644
 +	     (unsigned long)rpi4_get_dtb_address());
 +	memcpy((void *)RPI_OPTEE_LOAD_BASE, (const void *)RPI_OPTEE_IMAGE_BASE,
 +	       RPI_OPTEE_IMAGE_SIZE);
++	{
++		const uint32_t *w = (const uint32_t *)RPI_OPTEE_LOAD_BASE;
++		uint32_t sum = 0U;
++
++		for (unsigned int i = 0U; i < 0x70000U / 4U; i++)
++			sum += w[i];
++		INFO("rpi: OP-TEE sum 0x%x\n", sum);
++	}
 +	SET_PARAM_HEAD(&bl32_image_ep_info, PARAM_EP, VERSION_1, 0);
 +	SET_SECURITY_STATE(bl32_image_ep_info.h.attr, SECURE);
 +	bl32_image_ep_info.pc = RPI_OPTEE_LOAD_BASE;

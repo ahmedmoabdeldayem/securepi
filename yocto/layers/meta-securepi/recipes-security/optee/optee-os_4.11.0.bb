@@ -14,6 +14,9 @@ DEPENDS += "dtc-native"
 
 SRCREV = "f54190f22611dd5ad5d22546fd4209aa100f56bd"
 
+FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
+SRC_URI += "file://0001-rpi5-mark-early-boot-steps-on-the-debug-UART.patch"
+
 COMPATIBLE_MACHINE = "raspberrypi5"
 OPTEEMACHINE = "rpi5"
 
