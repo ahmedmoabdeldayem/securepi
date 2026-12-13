@@ -5,7 +5,7 @@
 # There is no BL2 stage to load OP-TEE, so it is staged in the kernel file
 # instead, which the firmware loads whole to kernel_address (0x200000):
 #
-#   bl31.bin           0x000000  BL31 (the armstub)
+#   bl31.bin           0x000000  BL31 (the armstub, deployed by TF-A)
 #   kernel_2712.img    0x200000  U-Boot
 #                      0x300000  OP-TEE tee-raw.bin (at most 1 MiB)
 #
@@ -51,8 +51,6 @@ do_deploy() {
         bbfatal "U-Boot is ${UBOOT_SIZE} bytes and would overlap OP-TEE at ${OPTEE_IMAGE_OFFSET}"
     [ ${TEE_SIZE} -le ${OPTEE_IMAGE_MAX} ] || \
         bbfatal "tee-raw.bin is ${TEE_SIZE} bytes, BL31 only copies ${OPTEE_IMAGE_MAX}"
-
-    install -m 0644 "${BL31}" "${DEPLOYDIR}/bl31.bin"
 
     OUT="${WORKDIR}/kernel_2712-optee.img"
     cp "${UBOOT}" "${OUT}"
