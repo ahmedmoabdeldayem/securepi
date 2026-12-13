@@ -19,7 +19,7 @@ index a7228fd4f..53900c834 100644
  
  #include <arch_helpers.h>
  #include <common/bl_common.h>
-@@ -132,6 +133,25 @@ void bl31_early_platform_setup2(u_register_t arg0, u_register_t arg1,
+@@ -132,6 +133,26 @@ void bl31_early_platform_setup2(u_register_t arg0, u_register_t arg1,
  	/* Initialize the console to provide early debug support. */
  	rpi3_console_init();
  
@@ -30,9 +30,10 @@ index a7228fd4f..53900c834 100644
 +	 * secure DRAM and pass the DTB in x2 (opteed takes it from arg3), so
 +	 * OP-TEE adds its reserved-memory and firmware nodes for Linux.
 +	 */
-+	INFO("rpi: OP-TEE image 0x%lx -> 0x%lx\n",
++	INFO("rpi: OP-TEE image 0x%lx -> 0x%lx, DTB 0x%lx\n",
 +	     (unsigned long)RPI_OPTEE_IMAGE_BASE,
-+	     (unsigned long)RPI_OPTEE_LOAD_BASE);
++	     (unsigned long)RPI_OPTEE_LOAD_BASE,
++	     (unsigned long)rpi4_get_dtb_address());
 +	memcpy((void *)RPI_OPTEE_LOAD_BASE, (const void *)RPI_OPTEE_IMAGE_BASE,
 +	       RPI_OPTEE_IMAGE_SIZE);
 +	SET_PARAM_HEAD(&bl32_image_ep_info, PARAM_EP, VERSION_1, 0);

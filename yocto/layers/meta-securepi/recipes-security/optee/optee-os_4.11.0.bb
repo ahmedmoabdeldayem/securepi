@@ -17,5 +17,10 @@ SRCREV = "f54190f22611dd5ad5d22546fd4209aa100f56bd"
 COMPATIBLE_MACHINE = "raspberrypi5"
 OPTEEMACHINE = "rpi5"
 
-# Info level log: the OP-TEE banner and init messages appear on the debug UART
-EXTRA_OEMAKE += "CFG_TEE_CORE_LOG_LEVEL=2"
+# Debug level log on the debug UART while the boot is brought up
+EXTRA_OEMAKE += "CFG_TEE_CORE_LOG_LEVEL=3"
+
+# The core ASLR seed is read from /secure-chosen/kaslr-seed in the DTB before
+# the MMU is on. The Pi firmware DTB has no such node, so the offset would
+# always be 0: skip the early DTB parse.
+EXTRA_OEMAKE += "CFG_CORE_ASLR=n"
