@@ -23,6 +23,3 @@ COMPATIBLE_MACHINE = "raspberrypi5"
 TFA_PLATFORM = "rpi5"
 TFA_SPD = "opteed"
 TFA_BUILD_TARGET = "bl31"
-# Debug build: BL31 logs every boot step to the debug UART (still fits below
-# BL31_LIMIT, 0x80000).
-TFA_DEBUG = "1"

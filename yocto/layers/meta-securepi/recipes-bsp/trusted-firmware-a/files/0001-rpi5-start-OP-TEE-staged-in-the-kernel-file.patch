@@ -19,7 +19,7 @@ diff -ruN a/plat/rpi/common/rpi4_bl31_setup.c b/plat/rpi/common/rpi4_bl31_setup.
  
  #include <arch_helpers.h>
  #include <common/bl_common.h>
-@@ -132,6 +133,38 @@
+@@ -132,6 +133,27 @@
  	/* Initialize the console to provide early debug support. */
  	rpi3_console_init();
  
@@ -37,17 +37,6 @@ diff -ruN a/plat/rpi/common/rpi4_bl31_setup.c b/plat/rpi/common/rpi4_bl31_setup.
 +	     (unsigned long)rpi4_get_dtb_address());
 +	memcpy((void *)RPI_OPTEE_LOAD_BASE, (const void *)RPI_OPTEE_IMAGE_BASE,
 +	       RPI_OPTEE_IMAGE_SIZE);
-+	for (unsigned int c = 0U; c < 0x70000U; c += 0x8000U) {
-+		const uint32_t *src = (const uint32_t *)(RPI_OPTEE_IMAGE_BASE + c);
-+		const uint32_t *dst = (const uint32_t *)(RPI_OPTEE_LOAD_BASE + c);
-+		uint32_t ssum = 0U, dsum = 0U;
-+
-+		for (unsigned int i = 0U; i < 0x8000U / 4U; i++) {
-+			ssum += src[i];
-+			dsum += dst[i];
-+		}
-+		INFO("rpi: OP-TEE +0x%05x src 0x%08x dst 0x%08x\n", c, ssum, dsum);
-+	}
 +	SET_PARAM_HEAD(&bl32_image_ep_info, PARAM_EP, VERSION_1, 0);
 +	SET_SECURITY_STATE(bl32_image_ep_info.h.attr, SECURE);
 +	bl32_image_ep_info.pc = RPI_OPTEE_LOAD_BASE;
