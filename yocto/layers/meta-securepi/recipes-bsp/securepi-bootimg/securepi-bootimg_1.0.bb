@@ -35,6 +35,7 @@ do_deploy[depends] += " \
     securepi-u-boot-scr:do_deploy \
     tpm-overlay:do_deploy \
     rpi-eeprom:do_deploy \
+    securepi-armstub:do_deploy \
     ${@'${DM_VERITY_IMAGE}:do_image_${DM_VERITY_IMAGE_TYPE}' if d.getVar('DM_VERITY_IMAGE') else ''} \
 "
 
@@ -115,6 +116,9 @@ do_deploy() {
     for F in "${DEPLOY}"/bootfiles/fixup*.dat; do
         [ -f "${F}" ] && cp "${F}" "${STAGE}/"
     done
+
+    # armstub: TF-A BL31 + OP-TEE (armstub= in config.txt, see securepi.conf)
+    cp "${DEPLOY}/bl31-optee.bin" "${STAGE}/bl31-optee.bin"
 
     # U-Boot binary (EEPROM looks for kernel_2712.img by default on RPi5)
     cp "${DEPLOY}/u-boot.bin" "${STAGE}/kernel_2712.img"
