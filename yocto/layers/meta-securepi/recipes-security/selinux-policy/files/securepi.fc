@@ -18,3 +18,7 @@
 # even if the refpolicy file_contexts are missing or outdated.
 /dev/tpm[0-9]+                  -c      system_u:object_r:tpm_device_t:s0
 /dev/tpmrm[0-9]+                -c      system_u:object_r:tpm_device_t:s0
+
+# tee-supplicant (OP-TEE helper) and its secure storage directory
+/usr/sbin/tee-supplicant        --      system_u:object_r:tee_supplicant_exec_t:s0
+/var/lib/tee(/.*)?                      system_u:object_r:tee_supplicant_data_t:s0
