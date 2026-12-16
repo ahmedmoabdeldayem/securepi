@@ -35,6 +35,7 @@ do_deploy[depends] += " \
     securepi-u-boot-scr:do_deploy \
     tpm-overlay:do_deploy \
     rpi-eeprom:do_deploy \
+    securepi-armstub:do_deploy \
     ${@'${DM_VERITY_IMAGE}:do_image_${DM_VERITY_IMAGE_TYPE}' if d.getVar('DM_VERITY_IMAGE') else ''} \
 "
 
@@ -116,8 +117,12 @@ do_deploy() {
         [ -f "${F}" ] && cp "${F}" "${STAGE}/"
     done
 
-    # U-Boot binary (EEPROM looks for kernel_2712.img by default on RPi5)
-    cp "${DEPLOY}/u-boot.bin" "${STAGE}/kernel_2712.img"
+    # armstub: TF-A BL31 (armstub= in config.txt, see securepi.conf)
+    cp "${DEPLOY}/bl31.bin" "${STAGE}/bl31.bin"
+
+    # U-Boot with OP-TEE staged after it (EEPROM looks for kernel_2712.img
+    # by default on RPi5)
+    cp "${DEPLOY}/kernel_2712-optee.img" "${STAGE}/kernel_2712.img"
 
     # U-Boot device tree with embedded FIT signing public key
     cp "${DEPLOY}/u-boot.dtb" "${STAGE}/u-boot.dtb"

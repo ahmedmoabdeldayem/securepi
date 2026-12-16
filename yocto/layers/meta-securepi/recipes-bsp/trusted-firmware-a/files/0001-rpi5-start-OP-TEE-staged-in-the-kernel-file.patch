@@ -1,0 +1,73 @@
+From: Ahmed Abdeldayem <ahmed.mo.abdeldayem@gmail.com>
+Subject: [PATCH] rpi5: start OP-TEE staged in the kernel file
+
+There is no BL2 on the Raspberry Pi 5 to load a BL32, and the GPU firmware
+places the kernel image at 0x80000, right after 512 KiB of armstub. Stage
+OP-TEE in the file the firmware loads as the kernel and let BL31 copy it
+to secure DRAM and register it as the BL32 entry point.
+
+Upstream-Status: Inappropriate [Raspberry Pi 5 specific, no secure memory isolation]
+---
+diff -ruN a/plat/rpi/common/rpi4_bl31_setup.c b/plat/rpi/common/rpi4_bl31_setup.c
+--- a/plat/rpi/common/rpi4_bl31_setup.c
++++ b/plat/rpi/common/rpi4_bl31_setup.c
+@@ -7,6 +7,7 @@
+ #include <assert.h>
+ #include <inttypes.h>
+ #include <stdint.h>
++#include <string.h>
+ 
+ #include <arch_helpers.h>
+ #include <common/bl_common.h>
+@@ -132,6 +133,27 @@
+ 	/* Initialize the console to provide early debug support. */
+ 	rpi3_console_init();
+ 
++#ifdef RPI_OPTEE_IMAGE_BASE
++	/*
++	 * There is no BL2 to load a BL32. OP-TEE is staged inside the file the
++	 * GPU firmware loads as the kernel (U-Boot), at RPI_OPTEE_IMAGE_BASE.
++	 * Copy it to its link address in secure DRAM before anything runs from
++	 * there, and pass the DTB in x2 (opteed takes it from arg3), so OP-TEE
++	 * adds its reserved-memory and firmware nodes for Linux.
++	 */
++	INFO("rpi: OP-TEE image 0x%lx -> 0x%lx, DTB 0x%lx\n",
++	     (unsigned long)RPI_OPTEE_IMAGE_BASE,
++	     (unsigned long)RPI_OPTEE_LOAD_BASE,
++	     (unsigned long)rpi4_get_dtb_address());
++	memcpy((void *)RPI_OPTEE_LOAD_BASE, (const void *)RPI_OPTEE_IMAGE_BASE,
++	       RPI_OPTEE_IMAGE_SIZE);
++	SET_PARAM_HEAD(&bl32_image_ep_info, PARAM_EP, VERSION_1, 0);
++	SET_SECURITY_STATE(bl32_image_ep_info.h.attr, SECURE);
++	bl32_image_ep_info.pc = RPI_OPTEE_LOAD_BASE;
++	bl32_image_ep_info.args.arg0 = MODE_RW_64;
++	bl32_image_ep_info.args.arg3 = rpi4_get_dtb_address();
++#endif
++
+ 	bl33_image_ep_info.pc = plat_get_ns_image_entrypoint();
+ 	bl33_image_ep_info.spsr = rpi3_get_spsr_for_bl33_entry();
+ 	SET_SECURITY_STATE(bl33_image_ep_info.h.attr, NON_SECURE);
+diff -ruN a/plat/rpi/rpi5/platform.mk b/plat/rpi/rpi5/platform.mk
+--- a/plat/rpi/rpi5/platform.mk
++++ b/plat/rpi/rpi5/platform.mk
+@@ -107,6 +107,20 @@
+   $(error Error: AArch32 not supported on rpi5)
+ endif
+ 
++# The GPU firmware places the kernel image at 0x80000, over anything in the
++# armstub past 512 KiB, so OP-TEE cannot be appended to it. It is staged 1 MiB
++# into the kernel file instead (kernel_address 0x200000) and copied to
++# RPI_OPTEE_LOAD_BASE, which must match OP-TEE's CFG_TZDRAM_START.
++ifeq (${SPD},opteed)
++RPI_OPTEE_IMAGE_BASE	?= 0x300000
++RPI_OPTEE_IMAGE_SIZE	?= 0x100000
++RPI_OPTEE_LOAD_BASE	?= 0x1D000000
++
++$(eval $(call add_define,RPI_OPTEE_IMAGE_BASE))
++$(eval $(call add_define,RPI_OPTEE_IMAGE_SIZE))
++$(eval $(call add_define,RPI_OPTEE_LOAD_BASE))
++endif
++
+ ifneq ($(ENABLE_STACK_PROTECTOR), 0)
+ PLAT_BL_COMMON_SOURCES	+=	drivers/rpi3/rng/rpi3_rng.c		\
+ 				plat/rpi/common/rpi3_stack_protector.c

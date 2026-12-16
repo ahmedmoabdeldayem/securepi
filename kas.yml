@@ -81,16 +81,19 @@ repos:
     url: https://git.yoctoproject.org/meta-lts-mixins
     branch: scarthgap/u-boot
     path: yocto/layers/meta-lts-mixins
-#
-# Planned: meta-arm
-# Provides: ARM Trusted Firmware-A (TF-A), OP-TEE trusted execution environment
-#   meta-arm:
-#     url: https://git.yoctoproject.org/meta-arm
-#     branch: scarthgap
-#     path: yocto/layers/meta-arm
-#     layers:
-#       meta-arm:
-#       meta-arm-toolchain:
+
+  # meta-arm
+  # Provides: Trusted Firmware-A and OP-TEE recipes (base .inc files; the
+  # Raspberry Pi 5 versions live in meta-securepi). meta-arm-toolchain is a
+  # required dependency of meta-arm.
+  meta-arm:
+    url: https://git.yoctoproject.org/meta-arm
+    branch: scarthgap
+    path: yocto/layers/meta-arm
+    layers:
+      meta-arm:
+      meta-arm-toolchain:
+
 #
 # Planned: meta-rauc
 # Provides: RAUC OTA update framework

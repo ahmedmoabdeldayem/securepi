@@ -1,4 +1,4 @@
-module securepi 1.17.0;
+module securepi 1.19.0;
 
 require {
     type kernel_t;
@@ -15,6 +15,12 @@ require {
     role system_r;
     attribute domain;
     attribute daemon;
+    attribute file_type;
+    attribute exec_type;
+    type var_lib_t;
+    type tee_priv_device_t;
+    type sysctl_vm_t;
+    type sysctl_vm_overcommit_t;
     type lvm_t;
     type klogd_t;
     type syslogd_t;
@@ -27,13 +33,14 @@ require {
     type system_dbusd_t;
     type syslogd_runtime_t;
     class capability2 { audit_read };
-    class file { execute entrypoint read open getattr map lock ioctl write create append };
+    class file { execute entrypoint read open getattr map lock ioctl write create append unlink };
     class blk_file { getattr read open write ioctl lock };
     class chr_file { read open getattr write ioctl };
     class sock_file { write };
-    class dir { mounton search write add_name };
+    class unix_dgram_socket { create connect write sendto };
+    class dir { mounton search write add_name remove_name getattr open read create rmdir };
     class key { search };
-    class process { transition };
+    class process { transition signull };
     class lnk_file { read getattr };
     class fd { use };
     class filesystem { associate };
@@ -156,3 +163,56 @@ allow system_dbusd_t syslogd_runtime_t:sock_file write;
 # Same mislabelled socket (/run/systemd/journal/dev-log inherits syslogd_runtime_t
 # from its directory): login could not log the serial-console logins.
 allow local_login_t syslogd_runtime_t:sock_file write;
+
+########################################
+# tee-supplicant: OP-TEE's normal-world helper
+#
+# OP-TEE cannot reach the filesystem itself. tee-supplicant answers its RPC
+# requests through /dev/teepriv0: it loads Trusted Applications from
+# /usr/lib/optee_armtz and keeps the encrypted secure storage files in
+# /var/lib/tee. Started from a plain bin_t binary it would run as initrc_t,
+# which is unconfined, so a bug in it would expose the whole device (shadow
+# file, decrypted secrets, TPM, raw disk). Its own domain limits it to what
+# it needs.
+########################################
+type tee_supplicant_t;
+type tee_supplicant_exec_t;
+type tee_supplicant_data_t;
+typeattribute tee_supplicant_t domain;
+typeattribute tee_supplicant_t daemon;
+typeattribute tee_supplicant_exec_t file_type, exec_type;
+typeattribute tee_supplicant_data_t file_type;
+role system_r types tee_supplicant_t;
+
+allow tee_supplicant_t tee_supplicant_exec_t:file { entrypoint read open getattr execute map };
+allow init_t tee_supplicant_exec_t:file { execute read open getattr };
+allow init_t tee_supplicant_t:process transition;
+type_transition init_t tee_supplicant_exec_t:process tee_supplicant_t;
+allow tee_supplicant_t init_t:fd use;
+
+# Secure storage directory, created at runtime on the /var/lib tmpfs
+type_transition tee_supplicant_t var_lib_t:dir tee_supplicant_data_t "tee";
+allow tee_supplicant_data_t tmpfs_t:filesystem associate;
+
+# Rules below come from the AVC log of all optee_examples clients, with the
+# dontaudit rules disabled so that silent denials show up too.
+
+# /dev/teepriv0: the supplicant end of the OP-TEE driver (RPC requests)
+allow tee_supplicant_t tee_priv_device_t:chr_file { read write open ioctl getattr };
+
+# Secure storage in /var/lib/tee: created on first use, removed again when empty
+allow tee_supplicant_t var_lib_t:dir { search getattr write add_name remove_name };
+allow tee_supplicant_t tee_supplicant_data_t:dir { create search getattr open read write add_name remove_name rmdir };
+allow tee_supplicant_t tee_supplicant_data_t:file { create open read write getattr unlink };
+
+# The C library reads /proc/sys/vm/overcommit_memory
+allow tee_supplicant_t sysctl_vm_t:dir search;
+allow tee_supplicant_t sysctl_vm_overcommit_t:file { read open };
+
+# syslog() to the journal through /dev/log, used by the syslog plugin
+allow tee_supplicant_t self:unix_dgram_socket { create connect write };
+allow tee_supplicant_t syslogd_runtime_t:dir search;
+allow tee_supplicant_t syslogd_runtime_t:sock_file write;
+allow tee_supplicant_t syslogd_t:unix_dgram_socket sendto;
+# journald checks that a logging process is still alive
+allow syslogd_t tee_supplicant_t:process signull;
