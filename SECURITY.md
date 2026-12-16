@@ -37,9 +37,11 @@ practice on a board you can afford to lose before enabling OTP locking.
 ## Scope
 
 Features marked Done in the README are implemented and were tested on hardware.
-Features marked In progress or Planned (OP-TEE, RAUC updates, nftables, mTLS
-telemetry) are not implemented and give no protection. The README also lists the
-known gaps in the current image, for example that the kernel still allows
-`setenforce 0` and does not yet refuse unsigned modules. The TPM bus encryption
+Features marked In progress or Planned (custom trusted applications, RAUC
+updates, nftables, mTLS telemetry) are not implemented and give no protection.
+The README also lists the known gaps in the current image, for example that the
+kernel still allows `setenforce 0` and does not yet refuse unsigned modules, and
+that OP-TEE on the Pi 5 has no hardware memory isolation, no hardware unique key
+and uses the default TA signing key. The TPM bus encryption
 protects against a passive sniffer only, not against an active device placed
 between the SoC and the TPM.

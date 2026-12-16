@@ -33,7 +33,7 @@ No single control is trusted on its own. Secure boot assumes someone will try to
 | Kernel | Hardened kernel config and sysctl settings | Memory corruption exploits, info leaks, debug interfaces | Done |
 | Attack surface | Minimal distro, no SUID busybox, sandboxed services, read-only rootfs | Persistence and privilege escalation | Done |
 | Toolchain | Stack protector, FORTIFY_SOURCE, RELRO and BIND_NOW | Stack smashing, GOT overwrites | Done |
-| Trusted execution | OP-TEE secure world (TrustZone) | Reading keys out of kernel memory | In progress |
+| Trusted execution | OP-TEE secure world, confined `tee-supplicant` | Linux, even as root, reading keys held by trusted applications | Done |
 | Updates | RAUC A/B with signed bundles and rollback | Unsigned or broken updates | Planned |
 | Network | nftables deny by default, SSH hardening | Remote access, lateral movement | Planned |
 | Telemetry | mTLS and TLS remote syslog | Reading or forging device logs | Planned |
@@ -139,6 +139,24 @@ Applied to every package through the distro `security` feature:
 - `-fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wformat-security -fpic` to catch stack smashing and unsafe libc calls.
 - `-Wl,-z,relro,-z,now` (RELRO and BIND_NOW) so the GOT is read-only after startup.
 
+## 10. Trusted execution (OP-TEE)
+
+OP-TEE 4.11 runs as the secure world next to Linux. Keys that live inside a trusted application (TA) are used through commands, never handed out, so a compromised Linux can ask a TA to encrypt or sign but cannot read the key.
+
+```
+EL3    TF-A BL31 (armstub)   secure monitor, switches worlds on every SMC
+S-EL1  OP-TEE OS             secure RAM 0x1D000000-0x1EFFFFFF
+S-EL0  trusted applications
+EL1    Linux                 /dev/tee0 for clients, /dev/teepriv0 for tee-supplicant
+```
+
+- **Boot:** the Pi 5 has no BL2 stage, so the TF-A BL31 is loaded as the firmware's armstub. The firmware places the kernel image at 0x80000, right after 512 KiB of armstub, so OP-TEE is staged 1 MiB into `kernel_2712.img` after U-Boot, and BL31 copies it to secure RAM. Both files are inside the signed `boot.img` and covered by PCR 8.
+- **Linux side:** OP-TEE adds a `nomap` reserved-memory node and its firmware node to the device tree, and the kernel's OP-TEE driver creates `/dev/tee0` and `/dev/teepriv0`.
+- **`tee-supplicant`:** OP-TEE cannot reach the filesystem itself, so this Linux helper loads TA files and stores the encrypted secure storage blobs. It runs in its own SELinux domain (`tee_supplicant_t`, 167 allow rules instead of the 2521 of the unconfined `initrc_t` it would otherwise get) and cannot read `/etc/shadow`, the LUKS data, the TPM or the raw SD card.
+- **FIT check:** U-Boot loads its control DTB with the FIT public key outside the OP-TEE reserved memory, and resets if that load fails instead of booting with hash checks only.
+
+**Current gaps:** the Pi 5 has no TrustZone memory controller, so secure RAM is kept away from Linux by the reserved-memory node only. A kernel exploit or an unsigned kernel module (see `MODULE_SIG_FORCE` above) could still read it. There is no hardware unique key and no RPMB, so secure storage is encrypted with a fixed key and has no rollback protection. TAs are signed with OP-TEE's default development key, and the image still ships the OP-TEE example TAs, which log to the debug UART.
+
 ## Attacks tested on hardware
 
 Each control was checked the same way: run the attack against a build without the defense, then confirm the defense stops it on the Pi.
@@ -179,6 +197,14 @@ The partition was restored afterwards by writing `rootfs.ext4.verity` back with 
 | Repeat with salted, encrypted sessions | Only ciphertext on the bus; the unsealed key still matches |
 | Fresh image, provision, cold reboot | PCR 8 matched the computed value and the data partition unlocked through the encrypted session |
 
+### OP-TEE
+
+| Attack (as root on Linux) | Result on hardware | Control |
+|---|---|---|
+| Store a known string with the secure storage TA, then search `/var/lib/tee` for it | No match in any file, object names hidden too | OP-TEE secure storage encryption |
+| Read OP-TEE RAM (0x1D000000) through `/dev/mem` | `Bad address`, the range is not mapped by Linux | `nomap` reserved memory, `STRICT_DEVMEM` |
+| Use `tee-supplicant`'s permissions to read `/etc/shadow`, the LUKS data, the TPM or the raw SD card | Allowed as `initrc_t`, denied as `tee_supplicant_t` | SELinux domain for `tee-supplicant` |
+
 ## Roadmap
 
 | Area | Status |
@@ -190,7 +216,8 @@ The partition was restored afterwards by writing `rootfs.ext4.verity` back with 
 | Secure boot chain (OTP, EEPROM, boot.img, FIT) | Done |
 | dm-verity root filesystem | Done |
 | Encrypted TPM sessions | Done |
-| OP-TEE trusted applications | In progress |
+| OP-TEE secure world | Done |
+| Custom OP-TEE trusted applications | In progress |
 | Device identity, remote attestation, pinned TPM key | Planned |
 | RAUC A/B updates with signed bundles | Planned |
 | nftables firewall, SSH hardening | Planned |
@@ -284,10 +311,10 @@ Run it again after every full re-flash.
 kas.yml                       Upstream layers and branches used by the build
 yocto/layers/meta-securepi/   The SecurePi layer and distro
   conf/distro/securepi.conf     Distro policy: secure boot, dm-verity, SELinux, TPM, hardening flags
-  recipes-bsp/                  U-Boot, FIT signing, signed boot.img and EEPROM, TPM overlay
+  recipes-bsp/                  TF-A armstub, U-Boot, FIT signing, signed boot.img and EEPROM, TPM overlay
   recipes-kernel/linux/         Kernel hardening fragment
   recipes-core/                 Image, sysctl, busybox, banner, read-only rootfs support
-  recipes-security/             SELinux policy, measured boot, TPM-sealed LUKS
+  recipes-security/             OP-TEE, SELinux policy, measured boot, TPM-sealed LUKS
 keys/                         Example public certificates; private keys are git-ignored
 ```
 
