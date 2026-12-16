@@ -32,8 +32,9 @@ EXTRA_USERS_PARAMS = "useradd -M -d /home/securepi -s /bin/sh -u 1000 \
     securepi;"
 
 # ── Trusted execution (OP-TEE) ──
-# tee-supplicant + libteec (client side), example client apps and their TAs
-IMAGE_INSTALL:append = " optee-client optee-examples"
+# tee-supplicant + libteec (client side), example client apps and their TAs,
+# and the device identity key TA with its client
+IMAGE_INSTALL:append = " optee-client optee-examples securepi-keystore"
 
 # ── SELinux (mandatory access control) ──
 # Base refpolicy + SELinux tooling
