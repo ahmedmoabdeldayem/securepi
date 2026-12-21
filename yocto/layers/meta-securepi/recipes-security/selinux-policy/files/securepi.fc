@@ -21,4 +21,4 @@
 
 # tee-supplicant (OP-TEE helper) and its secure storage directory
 /usr/sbin/tee-supplicant        --      system_u:object_r:tee_supplicant_exec_t:s0
-/var/lib/tee(/.*)?                      system_u:object_r:tee_supplicant_data_t:s0
+/run/securedata/tee(/.*)?               system_u:object_r:tee_supplicant_data_t:s0

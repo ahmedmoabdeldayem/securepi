@@ -11,6 +11,10 @@ DESCRIPTION = "OP-TEE TA devkit for build TAs"
 
 DEPENDS += "python3-pycryptodome-native"
 
+# The dev kit copies TA_SIGN_KEY into its keys/ directory: keep our private
+# key out of it. TA recipes pass TA_SIGN_KEY themselves.
+EXTRA_OEMAKE += "TA_SIGN_KEY=keys/default_ta.pem"
+
 do_install() {
     install -d ${D}${includedir}/optee/export-user_ta/
     for f in ${B}/export-ta_${OPTEE_ARCH}/* ; do

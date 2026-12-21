@@ -1,4 +1,4 @@
-module securepi 1.19.0;
+module securepi 1.22.0;
 
 require {
     type kernel_t;
@@ -17,7 +17,7 @@ require {
     attribute daemon;
     attribute file_type;
     attribute exec_type;
-    type var_lib_t;
+    type unlabeled_t;
     type tee_priv_device_t;
     type sysctl_vm_t;
     type sysctl_vm_overcommit_t;
@@ -81,6 +81,13 @@ type securepi_logger_log_t;
 # rejects init_t starting it.
 typeattribute securepi_logger_t domain;
 typeattribute securepi_logger_t daemon;
+
+# Mark the binary, config and log types as files (and the binary as a program)
+# so the generic rules for files apply to them: without file_type even an
+# unconfined admin cannot stat /usr/bin/securepi-logger.
+typeattribute securepi_logger_exec_t file_type, exec_type;
+typeattribute securepi_logger_conf_t file_type;
+typeattribute securepi_logger_log_t file_type;
 
 role system_r types securepi_logger_t;
 
@@ -170,7 +177,7 @@ allow local_login_t syslogd_runtime_t:sock_file write;
 # OP-TEE cannot reach the filesystem itself. tee-supplicant answers its RPC
 # requests through /dev/teepriv0: it loads Trusted Applications from
 # /usr/lib/optee_armtz and keeps the encrypted secure storage files in
-# /var/lib/tee. Started from a plain bin_t binary it would run as initrc_t,
+# /run/securedata/tee on the LUKS data partition. Started from a plain bin_t binary it would run as initrc_t,
 # which is unconfined, so a bug in it would expose the whole device (shadow
 # file, decrypted secrets, TPM, raw disk). Its own domain limits it to what
 # it needs.
@@ -190,9 +197,15 @@ allow init_t tee_supplicant_t:process transition;
 type_transition init_t tee_supplicant_exec_t:process tee_supplicant_t;
 allow tee_supplicant_t init_t:fd use;
 
-# Secure storage directory, created at runtime on the /var/lib tmpfs
-type_transition tee_supplicant_t var_lib_t:dir tee_supplicant_data_t "tee";
-allow tee_supplicant_data_t tmpfs_t:filesystem associate;
+# Secure storage directory: the unit creates /run/securedata/tee and
+# restorecon labels it tee_supplicant_data_t (securepi.fc). tee-supplicant
+# only walks the path to it: /run and the still unlabeled root of the
+# data partition.
+allow tee_supplicant_t var_run_t:dir { search getattr };
+allow tee_supplicant_t unlabeled_t:dir { search getattr };
+# After deleting an object tee-supplicant tries to rmdir its now maybe empty
+# parent: the storage folder itself. Keep the folder and do not log the attempt.
+dontaudit tee_supplicant_t unlabeled_t:dir { write remove_name };
 
 # Rules below come from the AVC log of all optee_examples clients, with the
 # dontaudit rules disabled so that silent denials show up too.
@@ -200,8 +213,7 @@ allow tee_supplicant_data_t tmpfs_t:filesystem associate;
 # /dev/teepriv0: the supplicant end of the OP-TEE driver (RPC requests)
 allow tee_supplicant_t tee_priv_device_t:chr_file { read write open ioctl getattr };
 
-# Secure storage in /var/lib/tee: created on first use, removed again when empty
-allow tee_supplicant_t var_lib_t:dir { search getattr write add_name remove_name };
+# Secure storage files in /run/securedata/tee
 allow tee_supplicant_t tee_supplicant_data_t:dir { create search getattr open read write add_name remove_name rmdir };
 allow tee_supplicant_t tee_supplicant_data_t:file { create open read write getattr unlink };
 

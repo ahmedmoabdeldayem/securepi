@@ -152,10 +152,13 @@ EL1    Linux                 /dev/tee0 for clients, /dev/teepriv0 for tee-suppli
 
 - **Boot:** the Pi 5 has no BL2 stage, so the TF-A BL31 is loaded as the firmware's armstub. The firmware places the kernel image at 0x80000, right after 512 KiB of armstub, so OP-TEE is staged 1 MiB into `kernel_2712.img` after U-Boot, and BL31 copies it to secure RAM. Both files are inside the signed `boot.img` and covered by PCR 8.
 - **Linux side:** OP-TEE adds a `nomap` reserved-memory node and its firmware node to the device tree, and the kernel's OP-TEE driver creates `/dev/tee0` and `/dev/teepriv0`.
-- **`tee-supplicant`:** OP-TEE cannot reach the filesystem itself, so this Linux helper loads TA files and stores the encrypted secure storage blobs. It runs in its own SELinux domain (`tee_supplicant_t`, 167 allow rules instead of the 2521 of the unconfined `initrc_t` it would otherwise get) and cannot read `/etc/shadow`, the LUKS data, the TPM or the raw SD card.
+- **`tee-supplicant`:** OP-TEE cannot reach the filesystem itself, so this Linux helper loads TA files and stores the encrypted secure storage blobs in `/run/securedata/tee` on the LUKS data partition, where they survive a reboot and are wrapped a second time by the TPM-sealed LUKS key. It starts only after the partition is unlocked. It runs in its own SELinux domain (`tee_supplicant_t`, 167 allow rules instead of the 2521 of the unconfined `initrc_t` it would otherwise get) and cannot read `/etc/shadow`, the other data on the LUKS partition, the TPM or the raw SD card.
+- **Device identity key:** the `securepi-keystore` TA generates an ECDSA P-256 key pair inside OP-TEE on first use and keeps it in secure storage. Linux gets the public key and signatures (`securepi-keystore pubkey`, `securepi-keystore sign`), never the private key. A full SD card flash wipes the data partition and so creates a new key.
+- **Randomness:** OP-TEE's PRNG is seeded from the BCM2712 hardware RNG before any TA runs. The generic seed for this platform is the time since boot, which made the first key after a fresh install the same on every install. If the hardware RNG fails, OP-TEE stops instead of falling back.
+- **TA signing:** OP-TEE only loads TAs signed with our own RSA-3072 key (`OPTEE_TA_SIGN_KEY` in `securepi.conf`). Its public half is built into OP-TEE, which is itself inside the signed `boot.img`, and the TA files sit on the dm-verity root, so neither the trusted key nor the TAs can be swapped from Linux. TAs signed with OP-TEE's public development key are refused.
 - **FIT check:** U-Boot loads its control DTB with the FIT public key outside the OP-TEE reserved memory, and resets if that load fails instead of booting with hash checks only.
 
-**Current gaps:** the Pi 5 has no TrustZone memory controller, so secure RAM is kept away from Linux by the reserved-memory node only. A kernel exploit or an unsigned kernel module (see `MODULE_SIG_FORCE` above) could still read it. There is no hardware unique key and no RPMB, so secure storage is encrypted with a fixed key and has no rollback protection. TAs are signed with OP-TEE's default development key, and the image still ships the OP-TEE example TAs, which log to the debug UART.
+**Current gaps:** the Pi 5 has no TrustZone memory controller, so secure RAM is kept away from Linux by the reserved-memory node only. A kernel exploit or an unsigned kernel module (see `MODULE_SIG_FORCE` above) could still read it. There is no hardware unique key and no RPMB, so secure storage is encrypted with a fixed key and has no rollback protection. The image still ships the OP-TEE example TAs, which log to the debug UART.
 
 ## Attacks tested on hardware
 
@@ -201,9 +204,11 @@ The partition was restored afterwards by writing `rootfs.ext4.verity` back with 
 
 | Attack (as root on Linux) | Result on hardware | Control |
 |---|---|---|
-| Store a known string with the secure storage TA, then search `/var/lib/tee` for it | No match in any file, object names hidden too | OP-TEE secure storage encryption |
+| Store a known string with the secure storage TA, then search the secure storage folder for it | No match in any file, object names hidden too | OP-TEE secure storage encryption |
 | Read OP-TEE RAM (0x1D000000) through `/dev/mem` | `Bad address`, the range is not mapped by Linux | `nomap` reserved memory, `STRICT_DEVMEM` |
 | Use `tee-supplicant`'s permissions to read `/etc/shadow`, the LUKS data, the TPM or the raw SD card | Allowed as `initrc_t`, denied as `tee_supplicant_t` | SELinux domain for `tee-supplicant` |
+| Copy the device identity key to another machine | No key file anywhere, secure storage holds only encrypted blobs; root can only ask for signatures on this device | Key generated and kept inside the `securepi-keystore` TA |
+| Flash the image twice and compare the identity key from the first boot | Same key both times before the fix, a different key after it | OP-TEE PRNG seeded from the hardware RNG |
 
 ## Roadmap
 
@@ -258,7 +263,7 @@ build. The repository only contains example public certificates.
 ```bash
 git clone https://github.com/ahmedmoabdeldayem/securepi.git
 cd securepi
-mkdir -p keys/fit-signing keys/bootloader-signing
+mkdir -p keys/fit-signing keys/bootloader-signing keys/ta-signing
 
 # FIT image (kernel + device tree), checked by U-Boot
 openssl genrsa -out keys/fit-signing/securepi-fit-key.key 2048
@@ -270,6 +275,9 @@ openssl genrsa -out keys/bootloader-signing/securepi-bootloader-key.key 2048
 openssl req -batch -new -x509 -days 3650 -subj "/CN=SecurePi bootloader signing" \
   -key keys/bootloader-signing/securepi-bootloader-key.key \
   -out keys/bootloader-signing/securepi-bootloader-key.crt
+
+# OP-TEE trusted applications, checked by OP-TEE before it loads them
+openssl genrsa -out keys/ta-signing/securepi-ta-key.key 3072
 ```
 
 Keep a backup of the private keys. Once the bootloader key hash is written to
