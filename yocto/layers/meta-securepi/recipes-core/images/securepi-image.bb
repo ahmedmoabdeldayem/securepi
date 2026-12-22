@@ -121,6 +121,8 @@ IMAGE_INSTALL:append = " tpm2-tools libtss2-tcti-device kernel-modules"
 PACKAGE_EXCLUDE += "tpm2-abrmd"
 # TPM-backed LUKS auto-unlock service
 IMAGE_INSTALL:append = " tpm-luks-unlock"
+# Persistent TPM attestation key and PCR quotes
+IMAGE_INSTALL:append = " tpm-attest"
 
 # ── Secure boot ──
 # EEPROM signing + OTP provisioning tools

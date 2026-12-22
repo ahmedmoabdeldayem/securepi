@@ -1,0 +1,14 @@
+[Unit]
+Description=Persist the TPM endorsement and attestation keys
+After=tpm-measure-boot.service
+Requires=tpm-measure-boot.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/securepi-attest provision
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

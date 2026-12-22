@@ -29,6 +29,7 @@ No single control is trusted on its own. Secure boot assumes someone will try to
 | Data partition | LUKS2 (AES-XTS), key sealed in the TPM | Reading a copied SD card | Done |
 | Key release | Measured boot into PCR 8, key unseals only at the expected value | Booting a modified image to get the data key | Done |
 | TPM bus | Salted, encrypted TPM sessions | Sniffing the LUKS key on the SPI bus | Done |
+| Attestation | Persistent TPM attestation key, PCR 8 quotes over a verifier nonce | A server trusting a replayed or invented health report | Done |
 | Runtime | SELinux in enforcing mode | A compromised process doing anything it wants | Done |
 | Kernel | Hardened kernel config and sysctl settings | Memory corruption exploits, info leaks, debug interfaces | Done |
 | Attack surface | Minimal distro, no SUID busybox, sandboxed services, read-only rootfs | Persistence and privilege escalation | Done |
@@ -80,9 +81,29 @@ The TPM (Infineon SLB9672 on the GPIO header) makes the data partition open only
 | Measured boot into PCR 8 | Linux extends PCR 8 with the firmware's own digest of the verified `boot.img`, the secure boot flags and the EEPROM version. PCR 8 identifies this exact boot. | `tpm-measure-boot.sh` |
 | Key sealed to PCR 8 (`fixedtpm\|fixedparent`, no `userwithauth`) | The TPM releases the LUKS key only when PCR 8 has the expected value. A modified image gives a different PCR 8 and the TPM refuses. Without `userwithauth` there is no password path around the policy. | `tpm-luks-provision.sh`, `tpm-luks-unlock.sh` |
 | TPM reset on every boot (GPIO 24) | A warm reboot does not reset the TPM, so PCR values would carry over and never match. The TPM reset line is pulsed at every boot. | `tpm-reset.sh` |
+| Attestation key at `0x81010002` | A restricted ECDSA P-256 signing key under the endorsement key (`0x81010001`, standard ECC template, matches the manufacturer certificate). The TPM only lets it sign data the TPM produced, such as a quote of PCR 8 with a nonce chosen by the verifier. Both keys are kept in the TPM, so the public key a verifier enrolls stays the same across reboots and re-flashes. | `securepi-attest`, `tpm-attest-provision.service` |
 | Kernel resource manager `/dev/tpmrm0` | Replaces the `tpm2-abrmd` daemon, so there is one less privileged process. `PACKAGE_EXCLUDE` fails the build if it comes back. | `securepi-image.bb` |
 
 PCR 8 is a plain SHA-256 chain, so the expected value can be computed off-device from the `boot.img` hash before flashing.
+
+A verifier enrolls each device once. `securepi-attest enroll <dir>` exports the manufacturer EK certificate (NV `0x01C0000A`), the EK and the AK. The verifier:
+
+1. checks the EK certificate against the TPM vendor CA (Infineon OPTIGA ECC Root CA 2, pinned by fingerprint) and that it certifies this EK,
+2. checks that the AK is `fixedtpm|restricted|sign` and computes its name,
+3. runs `tpm2_makecredential` with a random secret for that EK and AK name; only the TPM that holds the EK, with that AK loaded, recovers it (`securepi-attest activate <blob> <out>`),
+4. stores the AK as the device's key when the secret comes back.
+
+After that, every check uses a fresh nonce:
+
+```
+securepi-attest quote <nonce-hex> <dir>          # on the device
+tpm2_checkquote -u ak.pem -m <dir>/quote.msg -s <dir>/quote.sig \
+    -f <dir>/quote.pcrs -g sha256 -q <nonce-hex>   # on the verifier
+```
+
+`tpm2_checkquote` checks the signature, the nonce and that the PCR values match the signed digest. The verifier then compares PCR 8 with the value expected for the released `boot.img`. It prints the PCR values even when a check fails, so the verifier must check its exit status before using them.
+
+`securepi-attest bind <nonce-hex> <dir>` ties the OP-TEE device identity key (section 10) to a quote. The quote's qualifying data is SHA-256 over the nonce, a newline and the identity public key PEM (`binding.txt`), and the identity key signs the same data. The verifier recomputes the hash from its nonce and the received key, checks the quote with it, then checks the signature. The TPM only sees a hash, so root on a correctly booted device could bind a key of its own: bind once at enrollment and pin the identity key. Re-flashing the data partition creates a new identity key, which needs a new enrollment.
 
 ## 5. TPM bus encryption
 
@@ -200,6 +221,23 @@ The partition was restored afterwards by writing `rootfs.ext4.verity` back with 
 | Repeat with salted, encrypted sessions | Only ciphertext on the bus; the unsealed key still matches |
 | Fresh image, provision, cold reboot | PCR 8 matched the computed value and the data partition unlocked through the encrypted session |
 
+### Remote attestation
+
+| Attack | Result on hardware | Control |
+|---|---|---|
+| Sign a health message with the device identity key, then replay the recording later | `Verified OK` both times, a signature alone says nothing about when it was made or what booted | None, the reason for quotes |
+| Replay a valid quote against the verifier's next nonce | `Error validating nonce from quote` | Nonce in the quote |
+| Change the PCR 8 value in a valid quote | `PCR values failed to match quote's digest` | TPM signature over the PCR digest |
+| Check a valid quote against a key that is not the enrolled one | `Verify signature failed` | Enrolled attestation key |
+| Enroll a key from a laptop as a device AK and sign a quote with the verifier's nonce and the expected PCR 8 | Accepted when the verifier trusts any AK it is given | Enrollment below |
+| Present a self-made certificate for the EK | `verification failed`, not issued by the Infineon CA | EK certificate chain |
+| Ask the real device to activate a credential made for another AK | `integrity check failed` | Credential activation |
+| Send another key, signed by that key, with a device's binding quote | The quote's qualifying data does not match | Identity key hash in the quote |
+| Send the device's identity public key without its private key | Identity signature does not verify | Identity key signature over the binding |
+| Re-flash the SD card and read the attestation key again | Same public key, the keys live in the TPM | Keys persisted in the TPM |
+| Quote from a device running an image the verifier does not expect | Signature and nonce valid, PCR 8 differs from the expected value | PCR 8 comparison |
+| Reboot and read the attestation key again | Same public key, the provisioning service creates nothing new | Keys persisted in the TPM |
+
 ### OP-TEE
 
 | Attack (as root on Linux) | Result on hardware | Control |
@@ -222,8 +260,8 @@ The partition was restored afterwards by writing `rootfs.ext4.verity` back with 
 | dm-verity root filesystem | Done |
 | Encrypted TPM sessions | Done |
 | OP-TEE secure world | Done |
-| Custom OP-TEE trusted applications | In progress |
-| Device identity, remote attestation, pinned TPM key | Planned |
+| Custom OP-TEE trusted applications | Done |
+| Device identity, remote attestation, pinned TPM key | In progress |
 | RAUC A/B updates with signed bundles | Planned |
 | nftables firewall, SSH hardening | Planned |
 | mTLS telemetry and remote logging | Planned |
@@ -322,7 +360,7 @@ yocto/layers/meta-securepi/   The SecurePi layer and distro
   recipes-bsp/                  TF-A armstub, U-Boot, FIT signing, signed boot.img and EEPROM, TPM overlay
   recipes-kernel/linux/         Kernel hardening fragment
   recipes-core/                 Image, sysctl, busybox, banner, read-only rootfs support
-  recipes-security/             OP-TEE, SELinux policy, measured boot, TPM-sealed LUKS
+  recipes-security/             OP-TEE, SELinux policy, measured boot, TPM-sealed LUKS, attestation
 keys/                         Example public certificates; private keys are git-ignored
 ```
 
