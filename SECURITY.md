@@ -47,5 +47,5 @@ an active device placed between the SoC and the TPM. For updates, `autoboot.txt`
 is not signed, and root on the device can reset the rollback floor because the
 TPM owner hierarchy has no password. The nftables firewall drops traffic by
 default and ties outbound access to services, but unconfined root on the console
-can remove it (`nft flush ruleset`), and it does not stop data tunnelled through
-the allowed DNS resolver.
+can remove it (`nft flush ruleset`) or borrow an allowed service's cgroup, and
+root or an allowed service can still tunnel data out through DNS queries.
