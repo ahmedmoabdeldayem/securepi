@@ -36,7 +36,7 @@ No single control is trusted on its own. Secure boot assumes someone will try to
 | Toolchain | Stack protector, FORTIFY_SOURCE, RELRO and BIND_NOW | Stack smashing, GOT overwrites | Done |
 | Trusted execution | OP-TEE secure world, confined `tee-supplicant` | Linux, even as root, reading keys held by trusted applications | Done |
 | Updates | RAUC A/B with signed verity bundles, version check and TPM rollback floor, automatic rollback, per-slot TPM-sealed data key, confined updater | Unsigned, tampered, older or broken updates | Done |
-| Network | nftables deny by default, SSH hardening | Remote access, lateral movement | Planned |
+| Network | nftables deny by default, in and out, egress tied to services | Remote access, a compromised service reaching the network or phoning home | Done |
 | Telemetry | mTLS and TLS remote syslog | Reading or forging device logs | Planned |
 
 ## 1. Secure boot chain
@@ -440,6 +440,31 @@ The update check runs in `securepi_update_t`, collected the same way. It parses 
 
 **Current gap:** `autoboot.txt` on p1 is not signed. It can only choose between two signed slots, and an old slot has no data key after a commit and, if it is a release with the floor check, fails its health check, but someone with the SD card can still boot it.
 
+## 12. Network firewall (nftables)
+
+The device drops every packet by default, in both directions, and only lets through what a named service actually needs. There is no inbound service to reach, and a compromised process cannot open a port, scan the network or phone home.
+
+The ruleset (`/etc/nftables.conf`) is a single `inet` table with three base chains, each with a `drop` policy:
+
+- **input:** drops everything except loopback traffic, replies to connections the device itself started (`ct state established,related`), the IPv6 neighbour and router discovery needed to get an address, and DHCP replies. Broadcast and multicast from the LAN are dropped without logging so they do not flood the log. Anything else is logged, rate limited, as `nft-drop-in`.
+- **forward:** drops everything. The device is not a router.
+- **output:** drops everything except traffic from a service that is allowed to talk on a given port. Anything else is logged as `nft-drop-out`.
+
+Outbound access is tied to the service, not to a user or an address. systemd already places each service in its own control group (cgroup); the firewall keeps a named set per permission, and a drop-in on each allowed unit (`NFTSet=cgroup:inet:securepi:...`) adds that service's cgroup to the set while it runs and removes it when it stops. The output rules match on cgroup membership, so a process outside those services, for example a login shell or an exploited daemon, has no network access even as root.
+
+| Service | Allowed out |
+|---|---|
+| `systemd-networkd` | DHCP (UDP 67, 547) |
+| `systemd-resolved` | DNS (TCP and UDP 53) |
+| `systemd-timesyncd` | NTP (UDP 123) |
+| `rauc`, `securepi-update-check` | HTTP and HTTPS (TCP 80, 443) for updates |
+
+Name resolution is forced through the local `systemd-resolved` stub at `127.0.0.53` (`RESOLV_CONF = "stub-resolv"`), so only `systemd-resolved` reaches a DNS server. A process cannot pick its own nameserver and send packets straight to it. Other layers add their own egress rules through `/etc/nftables.d/*.nft` and a cgroup set of their own.
+
+The firewall loads before any network interface comes up (`before network-pre.target`), and the boot health check that gates an A/B commit requires it to be active, so a release whose firewall fails to load is never committed and, on a trial boot, reboots back to the old slot.
+
+**Current gaps:** changing the ruleset needs `CAP_NET_ADMIN`, which unconfined root on the serial console still has, so root can run `nft flush ruleset` and remove the firewall. Closing that is the same work as the console password and `sudo` defaults in [SECURITY.md](SECURITY.md): confine or lock down the interactive shell. The firewall also cannot stop data smuggled inside DNS queries through the allowed resolver (DNS tunnelling); limiting that needs query monitoring and the authenticated telemetry planned next.
+
 ## Attacks tested on hardware
 
 Each control was checked the same way: run the attack against a build without the defense, then confirm the defense stops it on the Pi.
@@ -529,6 +554,17 @@ The partition was restored afterwards by writing `rootfs.ext4.verity` back with 
 | Edit `autoboot.txt` on the SD card to boot the previous release after an update | The old release boots, the TPM has no key for it (`the handle is not correct for the use`), the data partition stays locked | Per-slot key, deleted at commit |
 | Update 1.0 to 1.1 to 1.2, from a file and streamed over HTTP | Each time the predicted PCR 8 matched the real one on the new slot, the slot unlocked the data partition and was committed | Per-slot sealing with PCR 8 prediction |
 
+### Network firewall
+
+| Attack | Result on hardware | Control |
+|---|---|---|
+| Open a backdoor on port 4444 and connect to it from another machine on the LAN | Before: a root shell, `/etc/shadow` readable. After: the connection times out, logged as `nft-drop-in DPT=4444` | input policy drop |
+| From a process on the device, connect out to an arbitrary host (phone home) | Before: the host received the device's hostname, `id` and serial. After: dropped, logged as `nft-drop-out`, nothing received | output policy drop, egress tied to services |
+| `wget` to the internet from a process that is not an allowed service | Dropped, logged as `nft-drop-out DPT=80`, while name resolution itself still works | Egress tied to services |
+| Send a DNS query straight to a rogue nameserver instead of the system resolver | Dropped, logged as `nft-drop-out DPT=53` | Only `systemd-resolved` is allowed out on port 53 |
+| Smuggle data out inside DNS query names through the allowed resolver (DNS tunnelling) | Not blocked: the resolver forwards the query and the data leaves. The firewall cannot tell a tunnel from a real lookup | None at this layer (see the gap above) |
+| As unconfined root, run `nft flush ruleset`, then repeat the attacks above | The firewall is gone and the attacks work again | None: root has `CAP_NET_ADMIN` (see the gap above) |
+
 ## Roadmap
 
 | Area | Status |
@@ -544,7 +580,8 @@ The partition was restored afterwards by writing `rootfs.ext4.verity` back with 
 | Custom OP-TEE trusted applications | Done |
 | Device identity, remote attestation, pinned TPM key | Done |
 | RAUC A/B updates with signed bundles | Done |
-| nftables firewall, SSH hardening | Planned |
+| nftables deny-by-default firewall | Done |
+| SSH hardening (no SSH in the image today) | Planned |
 | mTLS telemetry and remote logging | Planned |
 
 ## Hardware and host
