@@ -1,0 +1,7 @@
+# SSH from the local network only, and at most four new connections per
+# minute from one address: a guessing tool gets a few tries, then its
+# connection attempts are dropped and logged as nft-drop-in.
+add set inet securepi ssh_clients4 { type ipv4_addr; flags dynamic; timeout 1m; }
+add set inet securepi ssh_clients6 { type ipv6_addr; flags dynamic; timeout 1m; }
+add rule inet securepi input_extra tcp dport 22 ct state new ip saddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } add @ssh_clients4 { ip saddr limit rate 4/minute burst 4 packets } accept
+add rule inet securepi input_extra tcp dport 22 ct state new ip6 saddr { fc00::/7, fe80::/10 } add @ssh_clients6 { ip6 saddr limit rate 4/minute burst 4 packets } accept

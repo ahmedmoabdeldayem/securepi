@@ -87,6 +87,12 @@ selinux_load_modules() {
         echo "Added module to store: $MOD_NAME"
     done
 
+    # Optional SSH logs the securepi user in like the console (unconfined_t),
+    # which the reference policy only allows with this boolean
+    if [ "${SECUREPI_SSH}" = "1" ]; then
+        echo "ssh_sysadm_login=1" >> ${IMAGE_ROOTFS}/var/lib/selinux/targeted/active/booleans.local
+    fi
+
     # Rebuild the compiled policy binary.  Temporarily replace semanage.conf so
     # libsemanage uses native setfiles / sefcontext_compile, not the ARM copies.
     cp "$SEMANAGE" "${SEMANAGE}.bak"

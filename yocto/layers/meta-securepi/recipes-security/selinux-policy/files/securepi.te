@@ -1,4 +1,4 @@
-module securepi 1.28.0;
+module securepi 1.29.0;
 
 require {
     type kernel_t;
@@ -525,8 +525,14 @@ require {
     type ssh_keygen_t;
     type sshd_key_t;
     type unlabeled_t;
+    type unconfined_t;
+    type syslogd_t;
+    type syslogd_runtime_t;
     class dir { search getattr write add_name remove_name };
     class file { create };
+    class sock_file write;
+    class unix_dgram_socket sendto;
+    class key link;
 }
 
 type securepi_ssh_keydir_t;
@@ -536,3 +542,12 @@ allow { sshd_t ssh_keygen_t } unlabeled_t:dir search;
 allow ssh_keygen_t securepi_ssh_keydir_t:dir { search getattr write add_name remove_name };
 type_transition ssh_keygen_t securepi_ssh_keydir_t:file sshd_key_t;
 allow sshd_t securepi_ssh_keydir_t:dir search;
+
+# Logins and failed attempts go to the journal. Its /dev/log socket is
+# labelled syslogd_runtime_t on this image, not devlog_t, so the reference
+# policy's logging rule for sshd does not match it and nothing was logged.
+allow sshd_t syslogd_runtime_t:sock_file write;
+allow sshd_t syslogd_t:unix_dgram_socket sendto;
+
+# pam_keyinit gives the session its own keyring, linked into the user's
+allow sshd_t unconfined_t:key link;
