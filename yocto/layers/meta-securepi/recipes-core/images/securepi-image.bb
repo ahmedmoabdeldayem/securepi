@@ -143,6 +143,9 @@ IMAGE_INSTALL:append = " rauc securepi-update"
 # Deny-by-default firewall: no inbound connections, outbound only for named services
 IMAGE_INSTALL:append = " securepi-firewall"
 
+# Optional key-only SSH (SECUREPI_SSH in the distro configuration)
+IMAGE_INSTALL:append = "${@' securepi-ssh' if d.getVar('SECUREPI_SSH') == '1' else ''}"
+
 IMAGE_INSTALL:append = " securepi-banner"
 
 # /etc/fstab ends up unlabeled after the image build: setfiles appears to run
