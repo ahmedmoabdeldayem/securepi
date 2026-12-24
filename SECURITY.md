@@ -2,8 +2,9 @@
 
 SecurePi is a reference implementation of a hardened Linux stack for the
 Raspberry Pi 5 (secure boot, dm-verity, LUKS with a TPM-sealed key, SELinux,
-kernel hardening, OP-TEE, remote attestation, signed A/B updates). It is not a finished product. Read the notes below before you
-build anything you rely on.
+kernel hardening, OP-TEE, remote attestation, signed A/B updates, a
+deny-by-default firewall). It is not a finished product. Read the notes below
+before you build anything you rely on.
 
 ## Reporting a vulnerability
 
@@ -37,12 +38,15 @@ practice on a board you can afford to lose before enabling OTP locking.
 ## Scope
 
 Features marked Done in the README are implemented and were tested on hardware.
-Features marked In progress or Planned (nftables, mTLS telemetry) are not
-implemented and give no protection.
+Features marked In progress or Planned (mTLS telemetry and remote logging) are
+not implemented and give no protection.
 The README also lists the known gaps in the current image, for example that the
 kernel still allows `setenforce 0` and does not yet refuse unsigned modules, and
 that OP-TEE on the Pi 5 has no hardware memory isolation and no hardware unique
 key. The TPM bus encryption protects against a passive sniffer only, not against
 an active device placed between the SoC and the TPM. For updates, `autoboot.txt`
 is not signed, and root on the device can reset the rollback floor because the
-TPM owner hierarchy has no password.
+TPM owner hierarchy has no password. The nftables firewall ties outbound
+access and name lookups to services, but unconfined root on the console can
+remove it (`nft flush ruleset`) or borrow an allowed service's cgroup, and root
+or an allowed service can still tunnel data out through DNS queries.

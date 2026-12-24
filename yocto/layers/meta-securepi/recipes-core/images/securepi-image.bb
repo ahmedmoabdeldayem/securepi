@@ -140,8 +140,8 @@ IMAGE_INSTALL:append = " rpi-eeprom raspi-utils flashrom"
 # RAUC A/B updates with the Raspberry Pi firmware tryboot backend
 IMAGE_INSTALL:append = " rauc securepi-update"
 
-# Planned: network hardening
-# IMAGE_INSTALL:append = " nftables auditd aide"
+# Deny-by-default firewall: no inbound connections, outbound only for named services
+IMAGE_INSTALL:append = " securepi-firewall"
 
 IMAGE_INSTALL:append = " securepi-banner"
 

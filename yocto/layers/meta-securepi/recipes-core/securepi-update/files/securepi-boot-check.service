@@ -1,6 +1,6 @@
 [Unit]
 Description=Check that this boot is healthy before RAUC commits the slot
-After=tpm-luks-unlock.service tpm-attest-provision.service tee-supplicant@teepriv0.service
+After=tpm-luks-unlock.service tpm-attest-provision.service tee-supplicant@teepriv0.service securepi-firewall.service
 Before=boot-complete.target
 
 [Service]
