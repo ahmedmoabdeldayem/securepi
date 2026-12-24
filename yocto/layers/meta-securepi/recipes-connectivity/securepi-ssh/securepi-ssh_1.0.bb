@@ -1,13 +1,16 @@
 SUMMARY = "Hardened SSH access"
 DESCRIPTION = "Key-only OpenSSH server for the securepi user. The allowed \
 public keys come from SECUREPI_SSH_AUTHORIZED_KEYS at build time and live on \
-the read-only root. Installed only when SECUREPI_SSH = \"1\"."
+the read-only root, the host key on the encrypted data partition. Installed \
+only when SECUREPI_SSH = \"1\"."
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 
+SRC_URI = "file://sshdgenkeys-securedata.conf"
+
 inherit allarch
 
-RDEPENDS:${PN} = "openssh-sshd openssh-keygen"
+RDEPENDS:${PN} = "openssh-sshd openssh-keygen tpm-luks-unlock"
 
 python () {
     keys = d.getVar('SECUREPI_SSH_AUTHORIZED_KEYS')
@@ -25,6 +28,10 @@ do_install() {
     # session cannot add a key of its own (StrictModes checks this)
     install -d -m 0755 ${D}${sysconfdir}/ssh/authorized_keys
     install -m 0644 ${SECUREPI_SSH_AUTHORIZED_KEYS} ${D}${sysconfdir}/ssh/authorized_keys/securepi
+
+    install -d ${D}${systemd_system_unitdir}/sshdgenkeys.service.d
+    install -m 0644 ${WORKDIR}/sshdgenkeys-securedata.conf \
+        ${D}${systemd_system_unitdir}/sshdgenkeys.service.d/securedata.conf
 }
 
-FILES:${PN} = "${sysconfdir}/ssh/authorized_keys"
+FILES:${PN} = "${sysconfdir}/ssh/authorized_keys ${systemd_system_unitdir}"
