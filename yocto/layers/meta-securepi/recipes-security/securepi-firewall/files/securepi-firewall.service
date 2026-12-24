@@ -1,0 +1,21 @@
+[Unit]
+Description=Deny-by-default nftables firewall
+# Loaded before any network daemon starts, so no packet is ever sent or
+# received without the rules
+DefaultDependencies=no
+Wants=network-pre.target
+Before=network-pre.target systemd-networkd.service systemd-resolved.service \
+       systemd-timesyncd.service wpa_supplicant@wlan0.service shutdown.target
+After=local-fs.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/nftables.conf
+# No ExecStop: stopping the service leaves the rules in place. A reload would
+# empty the cgroup sets, so running services would lose their access until
+# they restart.
+
+[Install]
+WantedBy=sysinit.target

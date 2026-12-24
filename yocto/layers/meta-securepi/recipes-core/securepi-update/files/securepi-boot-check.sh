@@ -2,7 +2,7 @@
 # Health check that gates boot-complete.target. RAUC's mark-good service runs
 # after that target, so a tryboot slot is only committed when the security
 # stack came up: measured boot, the TPM-unlocked data partition, OP-TEE,
-# SELinux enforcing, a read-only root, and a release that is not below the
+# the firewall, SELinux enforcing, a read-only root, and a release that is not below the
 # rollback floor. If this fails the slot stays uncommitted and the next
 # reboot returns to the committed slot.
 #
@@ -19,7 +19,7 @@ fail() {
 }
 
 for UNIT in tpm-reset tpm-measure-boot tpm-luks-unlock tpm-attest-provision \
-        tee-supplicant@teepriv0; do
+        tee-supplicant@teepriv0 securepi-firewall; do
     systemctl is-active --quiet "$UNIT" || fail "$UNIT is not active"
 done
 [ "$(getenforce)" = Enforcing ] || fail "SELinux is not enforcing"
