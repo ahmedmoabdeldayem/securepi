@@ -1,7 +1,8 @@
 SUMMARY = "Deny-by-default nftables firewall"
 DESCRIPTION = "nftables ruleset that drops all incoming connections and only \
 lets named systemd services open outgoing ones: DHCP, DNS, time sync and the \
-updater. Other layers add rules and services through /etc/nftables.d."
+updater. Name lookups are limited to the services that need them. Other \
+layers add rules and services through /etc/nftables.d."
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 
@@ -11,7 +12,8 @@ SRC_URI = "file://nftables.conf \
            file://systemd-resolved-firewall.conf \
            file://systemd-timesyncd-firewall.conf \
            file://rauc-firewall.conf \
-           file://securepi-update-check-firewall.conf"
+           file://securepi-update-check-firewall.conf \
+           file://resolved-no-fallback.conf"
 
 inherit systemd
 
@@ -29,6 +31,10 @@ do_install() {
     install -d ${D}${sysconfdir}/nftables.d
     install -m 0600 ${WORKDIR}/nftables.conf ${D}${sysconfdir}/nftables.conf
 
+    install -d ${D}${sysconfdir}/systemd/resolved.conf.d
+    install -m 0644 ${WORKDIR}/resolved-no-fallback.conf \
+        ${D}${sysconfdir}/systemd/resolved.conf.d/securepi-firewall.conf
+
     install -d ${D}${systemd_system_unitdir}
     install -m 0644 ${WORKDIR}/securepi-firewall.service ${D}${systemd_system_unitdir}/
 
@@ -41,4 +47,5 @@ do_install() {
 
 FILES:${PN} = "${sysconfdir}/nftables.conf \
                ${sysconfdir}/nftables.d \
+               ${sysconfdir}/systemd/resolved.conf.d \
                ${systemd_system_unitdir}"
