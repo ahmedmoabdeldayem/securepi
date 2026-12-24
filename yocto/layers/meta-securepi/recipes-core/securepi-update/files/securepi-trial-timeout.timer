@@ -1,0 +1,11 @@
+[Unit]
+Description=Deadline for a trial boot to complete
+# Started before anything else, so a boot that stalls early is covered too
+DefaultDependencies=no
+
+[Timer]
+OnBootSec=5min
+AccuracySec=1s
+
+[Install]
+WantedBy=sysinit.target

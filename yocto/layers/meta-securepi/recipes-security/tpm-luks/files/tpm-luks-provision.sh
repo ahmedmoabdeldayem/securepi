@@ -1,6 +1,6 @@
 #!/bin/sh
 # One-time (re-)provisioning of the TPM-sealed LUKS data partition.
-# DESTROYS everything on /dev/mmcblk0p3.
+# DESTROYS everything on /dev/mmcblk0p6.
 #
 # Seals a fresh random LUKS key to the CURRENT value of PCR 8, so run it on a
 # clean boot of the image that should be allowed to unlock, never after a
@@ -13,14 +13,16 @@
 #     status is cryptsetup's, so set -e still catches a cryptsetup failure)
 set -eu
 
-export TPM2TOOLS_TCTI="device:/dev/tpmrm0"
+. /usr/lib/securepi/tpm-luks-common.sh
 # mdev doesn't post the dm uevent semaphore: cryptsetup hangs without this
 export DM_DISABLE_UDEV=1
 
-DEV=/dev/mmcblk0p3
-NV_PUB=0x01500010
-NV_PRIV=0x01500011
-PCRS=sha256:8
+DEV=/dev/mmcblk0p6
+# The key is sealed for the running slot. The other slot gets its copy from
+# tpm-luks-slot when an update is installed into it.
+SLOT=$(booted_slot)
+NV_PUB=$(nv_pub "$SLOT")
+NV_PRIV=$(nv_priv "$SLOT")
 
 if ! systemctl is-active --quiet tpm-measure-boot.service; then
     echo "tpm-measure-boot.service has not run this boot: PCR 8 is not meaningful." >&2
@@ -87,8 +89,9 @@ tpm2_create -C "$WORKDIR/primary.ctx" \
     -u "$WORKDIR/sealed.pub" -r "$WORKDIR/sealed.priv"
 tpm2_flushcontext "$WORKDIR/enc.ctx"
 
-echo "== Store sealed blob in TPM NVRAM"
-for NV in "$NV_PUB" "$NV_PRIV"; do
+echo "== Store sealed blob in TPM NVRAM (slot ${SLOT})"
+# The other slot's copy holds the key of the partition just erased
+for NV in $(nv_pub A) $(nv_priv A) $(nv_pub B) $(nv_priv B); do
     tpm2_nvundefine -C o "$NV" 2>/dev/null || true
 done
 tpm2_nvdefine -C o -s "$(stat -c %s "$WORKDIR/sealed.pub")"  -a "ownerread|ownerwrite" "$NV_PUB"

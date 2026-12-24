@@ -10,7 +10,9 @@ header:
 
 machine: raspberrypi5
 distro: securepi
-target: securepi-image
+target:
+  - securepi-image
+  - securepi-bundle
 
 repos:
   # Core Yocto build system and base layer set
@@ -94,12 +96,10 @@ repos:
       meta-arm:
       meta-arm-toolchain:
 
-#
-# Planned: meta-rauc
-# Provides: RAUC OTA update framework
-#   meta-rauc:
-#     url: https://github.com/rauc/meta-rauc
-#     branch: scarthgap
-#     path: yocto/layers/meta-rauc
-#     layers:
-#       meta-rauc:
+  # meta-rauc
+  # Provides: RAUC A/B update client and the bundle class that builds signed
+  # update bundles
+  meta-rauc:
+    url: https://github.com/rauc/meta-rauc
+    branch: scarthgap
+    path: yocto/layers/meta-rauc

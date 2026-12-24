@@ -1,7 +1,7 @@
 #!/bin/sh
 set -e
 
-export TPM2TOOLS_TCTI="device:/dev/tpmrm0"
+. /usr/lib/securepi/tpm-luks-common.sh
 # mdev on this image doesn't post the dm uevent semaphore, and without this
 # cryptsetup hangs indefinitely waiting for a udev event that never arrives
 export DM_DISABLE_UDEV=1
@@ -15,8 +15,10 @@ trap cleanup EXIT
 
 tpm2_createprimary -C o -g sha256 -G ecc -c "$WORKDIR/primary.ctx"
 
-tpm2_nvread -C o 0x01500010 > "$WORKDIR/sealed.pub"
-tpm2_nvread -C o 0x01500011 > "$WORKDIR/sealed.priv"
+# The copy of the key sealed for the slot that booted
+SLOT=$(booted_slot)
+tpm2_nvread -C o "$(nv_pub "$SLOT")" > "$WORKDIR/sealed.pub"
+tpm2_nvread -C o "$(nv_priv "$SLOT")" > "$WORKDIR/sealed.priv"
 
 tpm2_load -C "$WORKDIR/primary.ctx" \
     -u "$WORKDIR/sealed.pub" \
@@ -35,7 +37,7 @@ tpm2_sessionconfig "$WORKDIR/pol.ctx" --enable-encrypt
 tpm2_policypcr -S "$WORKDIR/pol.ctx" -l sha256:8
 
 tpm2_unseal -c "$WORKDIR/sealed.ctx" -p "session:$WORKDIR/pol.ctx" \
-    | cryptsetup luksOpen /dev/mmcblk0p3 securedata --key-file=-
+    | cryptsetup luksOpen /dev/mmcblk0p6 securedata --key-file=-
 
 tpm2_flushcontext "$WORKDIR/pol.ctx"
 

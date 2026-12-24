@@ -1,15 +1,32 @@
-# SecurePi SD card image layout for Raspberry Pi 5
+# SecurePi SD card image layout for Raspberry Pi 5: A/B slots
 #
-# The root partition is a raw copy of <image>.ext4.verity: the ext4 filesystem
-# followed by its dm-verity hash tree (dm-verity-img class). wic must not build
-# its own filesystem from the rootfs here, because that would not match the root
-# hash in cmdline.txt. rawcopy also leaves /etc/fstab and its SELinux label
-# untouched.
+# p1 autoboot  the EEPROM reads autoboot.txt here and boots boot_a, or boot_b
+#              once after a tryboot reboot (tryboot_a_b). It also holds the
+#              stock boot files, which secure boot mode ignores.
+# p2 boot_a    signed boot.img + boot.sig for slot A
+# p3 boot_b    signed boot.img + boot.sig for slot B
+# p4 root_a    root filesystem of slot A (dm-verity)
+# p5 root_b    root filesystem of slot B (dm-verity)
+# p6 data      LUKS data partition, shared by both slots
 #
-# No --label/--fstype on the root partition: with rawcopy, wic applies a label by
-# rewriting the filesystem superblock (dosfslabel / tune2fs -L) AFTER the hash
-# tree was computed, which would make block 0 fail verity on first boot.
+# boot.img picks its root partition by the partition it was booted from
+# ([boot_partition=N] in its config.txt), so both slots get the same image.
+#
+# The root partitions are raw copies of <image>.ext4.verity: the ext4
+# filesystem followed by its dm-verity hash tree (dm-verity-img class). wic
+# must not build its own filesystem from the rootfs here, because that would
+# not match the root hash in the kernel command line. rawcopy also leaves
+# /etc/fstab and its SELinux label untouched.
+#
+# No --label/--fstype on the root partitions: with rawcopy, wic applies a label
+# by rewriting the filesystem superblock (dosfslabel / tune2fs -L) AFTER the
+# hash tree was computed, which would make block 0 fail verity on first boot.
 
-part /boot --source bootimg-partition --ondisk mmcblk0 --fstype=vfat --label boot --active --align 4096 --size 300 --mkfs-extraopts "-F 32"
-part / --source rawcopy --sourceparams="file=${IMGDEPLOYDIR}/${IMAGE_LINK_NAME}.ext4.verity" --ondisk mmcblk0 --align 4096
+bootloader --ptable gpt
+
+part --source bootimg-partition --ondisk mmcblk0 --fstype=vfat --label autoboot --align 4096 --size 128 --mkfs-extraopts "-F 32"
+part --source bootimg-partition --ondisk mmcblk0 --fstype=vfat --label boot_a --align 4096 --size 128 --mkfs-extraopts "-F 32"
+part --source bootimg-partition --ondisk mmcblk0 --fstype=vfat --label boot_b --align 4096 --size 128 --mkfs-extraopts "-F 32"
+part / --source rawcopy --sourceparams="file=${IMGDEPLOYDIR}/${IMAGE_LINK_NAME}.ext4.verity" --ondisk mmcblk0 --align 4096 --size 1024
+part --source rawcopy --sourceparams="file=${IMGDEPLOYDIR}/${IMAGE_LINK_NAME}.ext4.verity" --ondisk mmcblk0 --align 4096 --size 1024
 part --ondisk mmcblk0 --align 4096 --fixed-size 256 --fstype=ext4 --label data

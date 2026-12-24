@@ -1,0 +1,14 @@
+[Unit]
+Description=Check the update server for a newer release
+Wants=network-online.target
+After=network-online.target boot-complete.target
+
+[Service]
+Type=oneshot
+# The state directory on the data partition, created and labeled here (the
+# confined update check cannot write the unlabeled root of the partition).
+# restorecon also relabels a directory an older release created.
+ExecStartPre=+-/bin/sh -c 'grep -q " /run/securedata " /proc/mounts && mkdir -p /run/securedata/update && restorecon -R /run/securedata/update'
+ExecStart=/usr/lib/securepi/securepi-update-check
+StandardOutput=journal
+StandardError=journal

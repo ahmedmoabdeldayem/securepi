@@ -1,4 +1,4 @@
-module securepi 1.22.0;
+module securepi 1.27.0;
 
 require {
     type kernel_t;
@@ -228,3 +228,286 @@ allow tee_supplicant_t syslogd_runtime_t:sock_file write;
 allow tee_supplicant_t syslogd_t:unix_dgram_socket sendto;
 # journald checks that a logging process is still alive
 allow syslogd_t tee_supplicant_t:process signull;
+
+########################################
+# RAUC: the update service
+#
+# The service checks and mounts bundles, writes the raw slot partitions,
+# switches the boot slot and seals the data key for the new slot. Started from
+# a plain bin_t binary it would run as initrc_t, which is unconfined. In its
+# own domain a bug in it (it parses bundles and talks HTTP) cannot read
+# /etc/shadow, the files on the data partition or other services' data.
+#
+# The backend and the tools it runs (rauc-autoboot, rauc-version-check,
+# tpm-luks-slot, securepi-rollback-floor, mount, tpm2-tools, vcmailbox) stay
+# in rauc_t. The rules come from the AVC log of a full update cycle in
+# permissive mode: streamed install, trial boot, commit.
+#
+# What it can still do by design: write the SD card (slots and data partition
+# share removable_device_t) and unseal the data key, which it needs to seal
+# the key for the new slot.
+########################################
+require {
+    type initrc_t;
+    type unconfined_t;
+    type cert_t;
+    type etc_t;
+    type etc_runtime_t;
+    type lib_t;
+    type shell_exec_t;
+    type mount_exec_t;
+    type mount_runtime_t;
+    type device_t;
+    type devlog_t;
+    type dosfs_t;
+    type fs_t;
+    type fixed_disk_device_t;
+    type lvm_control_t;
+    type security_t;
+    type selinux_config_t;
+    type sysctl_kernel_t;
+    type sysfs_t;
+    type system_dbusd_runtime_t;
+    type tmp_t;
+    type unreserved_port_t;
+    type http_port_t;
+    attribute device_node;
+    attribute fixed_disk_raw_read;
+    class dbus { send_msg acquire_svc };
+    class capability { setuid setgid sys_admin };
+    class system { module_request };
+    class unix_stream_socket { connectto };
+    class netlink_generic_socket { create bind getattr read write setopt };
+    class tcp_socket { create connect getattr getopt setopt read write name_connect };
+    class file { execute_no_trans rename };
+    class lnk_file { create rename unlink };
+    class fifo_file { read write getattr };
+    class filesystem { mount unmount getattr };
+}
+
+type rauc_t;
+type rauc_exec_t;
+type rauc_runtime_t;
+type rauc_tmp_t;
+type vcio_device_t;
+typeattribute rauc_t domain;
+typeattribute rauc_t daemon;
+typeattribute rauc_exec_t file_type, exec_type;
+typeattribute rauc_runtime_t file_type;
+typeattribute rauc_tmp_t file_type;
+typeattribute vcio_device_t file_type, device_node;
+role system_r types rauc_t;
+
+# Entry: rauc.service and rauc-mark-good.service run /usr/bin/rauc from systemd
+allow rauc_t rauc_exec_t:file { entrypoint read open getattr execute execute_no_trans map };
+allow init_t rauc_exec_t:file { execute read open getattr };
+allow init_t rauc_t:process transition;
+type_transition init_t rauc_exec_t:process rauc_t;
+allow rauc_t init_t:fd use;
+
+# D-Bus: own de.pengutronix.rauc, and answer the rauc tool run from an admin
+# shell (unconfined_t) or from the boot health check (initrc_t)
+allow rauc_t system_dbusd_runtime_t:dir search;
+allow rauc_t system_dbusd_runtime_t:sock_file write;
+allow rauc_t system_dbusd_t:unix_stream_socket connectto;
+allow rauc_t system_dbusd_t:dbus { acquire_svc send_msg };
+allow rauc_t self:dbus send_msg;
+allow rauc_t unconfined_t:dbus send_msg;
+allow unconfined_t rauc_t:dbus send_msg;
+allow rauc_t initrc_t:dbus send_msg;
+allow initrc_t rauc_t:dbus send_msg;
+
+# Logging
+allow rauc_t self:unix_dgram_socket { create connect write };
+allow rauc_t devlog_t:sock_file write;
+allow rauc_t syslogd_runtime_t:dir search;
+allow rauc_t syslogd_t:unix_dgram_socket sendto;
+allow syslogd_t rauc_t:process signull;
+
+# Configuration, keyring, os-release, system state
+allow rauc_t etc_t:file { read open getattr };
+allow rauc_t etc_t:lnk_file read;
+allow rauc_t etc_runtime_t:file { read open getattr };
+allow rauc_t cert_t:dir search;
+allow rauc_t cert_t:file { read open getattr };
+allow rauc_t proc_t:file { read open getattr };
+allow rauc_t sysfs_t:dir read;
+allow rauc_t sysfs_t:file { read open getattr };
+allow rauc_t sysfs_t:lnk_file read;
+allow rauc_t sysctl_kernel_t:dir search;
+allow rauc_t sysctl_kernel_t:file { read open getattr };
+allow rauc_t selinux_config_t:dir search;
+allow rauc_t security_t:filesystem getattr;
+allow rauc_t tmpfs_t:filesystem getattr;
+allow rauc_t urandom_device_t:chr_file { read open };
+
+# The backend scripts and the programs they run
+allow rauc_t self:fifo_file { read write getattr };
+allow rauc_t shell_exec_t:file { read open execute map };
+allow rauc_t bin_t:dir search;
+allow rauc_t bin_t:lnk_file read;
+allow rauc_t bin_t:file { read open getattr execute execute_no_trans map };
+allow rauc_t lib_t:file execute_no_trans;
+allow rauc_t mount_exec_t:file { read open getattr execute execute_no_trans map };
+allow rauc_t mount_runtime_t:dir { search getattr read write };
+
+# Streaming: the NBD helper drops to nobody and fetches the bundle over HTTP
+allow rauc_t self:capability { setuid setgid sys_admin };
+allow rauc_t kernel_t:system module_request;
+allow rauc_t self:netlink_generic_socket { create bind getattr read write setopt };
+allow rauc_t self:tcp_socket { create connect getattr getopt setopt read write };
+allow rauc_t { http_port_t unreserved_port_t }:tcp_socket name_connect;
+
+# Bundle: loop or NBD device, dm-verity, squashfs without SELinux labels.
+# Loop, NBD and dm devices are fixed_disk_device_t, which refpolicy only lets
+# raw disk readers read. Raw disk writing stays forbidden.
+typeattribute rauc_t fixed_disk_raw_read;
+allow rauc_t lvm_control_t:chr_file { read write open ioctl };
+allow rauc_t fixed_disk_device_t:blk_file { getattr open read ioctl };
+allow rauc_t fs_t:filesystem { mount unmount };
+allow rauc_t unlabeled_t:dir { search getattr };
+allow rauc_t unlabeled_t:file { read open getattr };
+
+# Slots: write the root and boot partitions, mount the boot partitions
+allow rauc_t removable_device_t:blk_file { getattr open read write ioctl };
+allow rauc_t dosfs_t:filesystem { mount unmount getattr };
+allow rauc_t dosfs_t:dir { search getattr write add_name remove_name };
+allow rauc_t dosfs_t:file { create getattr open read write rename unlink };
+
+# Mount points and state under /run, in a type of its own. systemd creates
+# /run/rauc for the service, the backend creates its mount points.
+type_transition init_t var_run_t:dir rauc_runtime_t "rauc";
+type_transition rauc_t var_run_t:{ dir lnk_file } rauc_runtime_t;
+allow rauc_t var_run_t:dir { search write add_name remove_name };
+allow rauc_t rauc_runtime_t:dir { create getattr search read open write add_name remove_name rmdir mounton };
+allow rauc_t rauc_runtime_t:lnk_file { create read rename unlink };
+allow rauc_t rauc_runtime_t:file { create getattr open read write rename unlink };
+
+# Temporary files, which include the unsealed data key for a moment
+type_transition rauc_t tmp_t:{ dir file } rauc_tmp_t;
+allow rauc_t tmp_t:dir { search getattr write add_name remove_name };
+allow rauc_t rauc_tmp_t:dir { create getattr search read open write add_name remove_name rmdir };
+allow rauc_t rauc_tmp_t:file { create getattr open read write unlink };
+
+# TPM (seal the data key, rollback floor) and the firmware mailbox (tryboot)
+allow rauc_t tpm_device_t:chr_file { read write open };
+allow rauc_t vcio_device_t:chr_file { read write open ioctl };
+allow vcio_device_t device_t:filesystem associate;
+
+########################################
+# Update check: securepi-update-check, run by its timer
+#
+# It talks HTTP to the update server, parses the answer, asks RAUC to install
+# a bundle and reboots. Started from a lib_t script it would run as initrc_t,
+# which is unconfined. In its own domain it can reach the network, RAUC and
+# its own state, nothing else: the bundle is fetched and checked by rauc_t.
+########################################
+require {
+    type initrc_t;
+    type rauc_t;
+    type rauc_exec_t;
+    type shell_exec_t;
+    type etc_t;
+    type etc_runtime_t;
+    type sysfs_t;
+    type system_dbusd_t;
+    type system_dbusd_runtime_t;
+    type http_port_t;
+    type unreserved_port_t;
+    type systemd_logind_t;
+    type cert_t;
+    type selinux_config_t;
+    type security_t;
+    type unlabeled_t;
+    type proc_t;
+    type init_t;
+    type devlog_t;
+    type syslogd_t;
+    type syslogd_runtime_t;
+    class dbus { send_msg };
+    class unix_dgram_socket { create connect getopt setopt write sendto };
+    class capability { net_admin };
+    class process { signull };
+    class filesystem { getattr };
+    class lnk_file { read };
+    class dir { search getattr };
+    class unix_stream_socket { connectto };
+    class tcp_socket { create connect getattr getopt setopt read write name_connect };
+    class file { execute_no_trans };
+    class fifo_file { read write getattr };
+}
+
+type securepi_update_t;
+type securepi_update_exec_t;
+type securepi_update_state_t;
+typeattribute securepi_update_t domain;
+typeattribute securepi_update_t daemon;
+typeattribute securepi_update_exec_t file_type, exec_type;
+typeattribute securepi_update_state_t file_type;
+role system_r types securepi_update_t;
+
+# Entry: systemd runs the script, the shell then reads it
+allow securepi_update_t securepi_update_exec_t:file { entrypoint read open getattr execute map ioctl };
+allow init_t securepi_update_exec_t:file { execute read open getattr };
+allow init_t securepi_update_t:process transition;
+type_transition init_t securepi_update_exec_t:process securepi_update_t;
+allow securepi_update_t init_t:fd use;
+allow securepi_update_t shell_exec_t:file { read open getattr execute map };
+allow securepi_update_t self:fifo_file { read write getattr };
+
+# Tools: wget, awk, sed and friends, and the rauc client (no domain change,
+# the work happens in rauc_t)
+allow securepi_update_t bin_t:dir search;
+allow securepi_update_t bin_t:lnk_file read;
+allow securepi_update_t bin_t:file { read open getattr execute execute_no_trans map };
+allow securepi_update_t rauc_exec_t:file { read open getattr execute execute_no_trans map };
+
+# Configuration, os-release, the tryboot flag in the device tree, and what
+# the rauc client reads when it starts (SELinux state, OpenSSL config)
+allow securepi_update_t etc_t:file { read open getattr };
+allow securepi_update_t etc_t:lnk_file read;
+allow securepi_update_t cert_t:dir search;
+allow securepi_update_t cert_t:file { read open getattr };
+allow securepi_update_t selinux_config_t:dir search;
+allow securepi_update_t security_t:filesystem getattr;
+allow securepi_update_t etc_runtime_t:file { read open getattr };
+allow securepi_update_t sysfs_t:dir search;
+allow securepi_update_t sysfs_t:file { read open getattr };
+allow securepi_update_t sysfs_t:lnk_file read;
+
+# The update server
+allow securepi_update_t self:tcp_socket { create connect getattr getopt setopt read write };
+allow securepi_update_t { http_port_t unreserved_port_t }:tcp_socket name_connect;
+
+# rauc install over D-Bus
+allow securepi_update_t system_dbusd_runtime_t:dir search;
+allow securepi_update_t system_dbusd_runtime_t:sock_file write;
+allow securepi_update_t system_dbusd_t:unix_stream_socket connectto;
+allow securepi_update_t system_dbusd_t:dbus send_msg;
+allow securepi_update_t rauc_t:dbus send_msg;
+allow rauc_t securepi_update_t:dbus send_msg;
+
+# Reboot: systemctl checks PID 1 and asks logind to post a wall message.
+# Without the logind rule the reboot still happens, 25 s later.
+allow securepi_update_t proc_t:filesystem getattr;
+allow securepi_update_t init_t:dir search;
+allow securepi_update_t init_t:file read;
+allow securepi_update_t init_t:lnk_file read;
+allow securepi_update_t systemd_logind_t:dbus send_msg;
+allow systemd_logind_t securepi_update_t:dbus send_msg;
+
+# Logging from systemctl. Its try to enlarge the socket buffer fails
+# harmlessly without net_admin.
+allow securepi_update_t self:unix_dgram_socket { create connect getopt setopt write };
+allow securepi_update_t devlog_t:sock_file write;
+allow securepi_update_t syslogd_runtime_t:dir search;
+allow securepi_update_t syslogd_t:unix_dgram_socket sendto;
+allow syslogd_t securepi_update_t:process signull;
+dontaudit securepi_update_t self:capability net_admin;
+
+# The release that was tried last, on the data partition. The service
+# creates and labels the directory, the root of the data partition has no
+# label.
+allow securepi_update_t unlabeled_t:dir { search getattr };
+allow securepi_update_t securepi_update_state_t:dir { create getattr search write add_name remove_name };
+allow securepi_update_t securepi_update_state_t:file { create getattr open read write };

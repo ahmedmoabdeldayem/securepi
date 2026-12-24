@@ -2,7 +2,7 @@
 
 SecurePi is a reference implementation of a hardened Linux stack for the
 Raspberry Pi 5 (secure boot, dm-verity, LUKS with a TPM-sealed key, SELinux,
-kernel hardening). It is not a finished product. Read the notes below before you
+kernel hardening, OP-TEE, remote attestation, signed A/B updates). It is not a finished product. Read the notes below before you
 build anything you rely on.
 
 ## Reporting a vulnerability
@@ -25,7 +25,7 @@ bench and not fine on a deployed or networked device.
 |---|---|---|
 | Console password `123` for the `securepi` user | `recipes-core/images/securepi-image.bb` | Replace the `-p '$6$...'` hash with your own (`openssl passwd -6`). The root filesystem is read-only, so the password is fixed at build time, and every build that uses the shipped hash has the same password. |
 | Passwordless `sudo` for `securepi` | `recipes-extended/sudo/files/securepi-sudo` | Together with the default password this gives root to anyone on the serial console. Remove `NOPASSWD` once you have your own password. |
-| Example signing keys | `keys/` | The committed `.crt` files are example public certificates. Create your own keys for FIT, EEPROM and `boot.img` signing (see Getting started in the [README](README.md)). Private keys are git-ignored and are not in this repository. |
+| Example signing keys | `keys/` | The committed `.crt` files are example public certificates. Create your own keys for FIT, EEPROM and `boot.img`, trusted application and update bundle signing (see Getting started in the [README](README.md)). Private keys are git-ignored and are not in this repository. |
 
 ## OTP is permanent
 
@@ -37,11 +37,12 @@ practice on a board you can afford to lose before enabling OTP locking.
 ## Scope
 
 Features marked Done in the README are implemented and were tested on hardware.
-Features marked In progress or Planned (custom trusted applications, RAUC
-updates, nftables, mTLS telemetry) are not implemented and give no protection.
+Features marked In progress or Planned (nftables, mTLS telemetry) are not
+implemented and give no protection.
 The README also lists the known gaps in the current image, for example that the
 kernel still allows `setenforce 0` and does not yet refuse unsigned modules, and
-that OP-TEE on the Pi 5 has no hardware memory isolation, no hardware unique key
-and uses the default TA signing key. The TPM bus encryption
-protects against a passive sniffer only, not against an active device placed
-between the SoC and the TPM.
+that OP-TEE on the Pi 5 has no hardware memory isolation and no hardware unique
+key. The TPM bus encryption protects against a passive sniffer only, not against
+an active device placed between the SoC and the TPM. For updates, `autoboot.txt`
+is not signed, and root on the device can reset the rollback floor because the
+TPM owner hierarchy has no password.

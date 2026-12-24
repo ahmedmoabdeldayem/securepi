@@ -11,6 +11,11 @@ inherit selinux-image
 # Our own layout: rootfs partition is the dm-verity image (data + hash tree).
 # .wks.in so ${IMGDEPLOYDIR}/${IMAGE_LINK_NAME} are expanded by bitbake.
 WKS_FILE = "securepi.wks.in"
+# Boot slots A and B hold only the signed boot.img and its signature. The
+# autoboot partition gets the default IMAGE_BOOT_FILES.
+IMAGE_BOOT_FILES_label-boot_a = "boot.img boot.sig"
+IMAGE_BOOT_FILES_label-boot_b = "boot.img boot.sig"
+WICVARS:append = " IMAGE_BOOT_FILES_label-boot_a IMAGE_BOOT_FILES_label-boot_b"
 
 SUMMARY = "Hardened embedded Linux image for the Raspberry Pi 5"
 
@@ -101,13 +106,15 @@ selinux_load_modules() {
     } > "$SEMANAGE"
     # Capture stderr: libsemanage emits "Error while fetching users" when the
     # rootfs has no home dirs, which is harmless but trips Yocto's log_check.
-    SMOD_OUT=$(semodule -n -s targeted -B -p ${IMAGE_ROOTFS} 2>&1)
-    SMOD_RC=$?
-    if [ $SMOD_RC -ne 0 ]; then
-        echo "WARNING: semodule policy rebuild failed"
-        echo "$SMOD_OUT"
-    fi
+    # The task runs with set -e, so the exit status is taken with || or a
+    # failure would end the function before its message is printed.
+    SMOD_RC=0
+    SMOD_OUT=$(semodule -n -s targeted -B -p ${IMAGE_ROOTFS} 2>&1) || SMOD_RC=$?
     mv "${SEMANAGE}.bak" "$SEMANAGE"
+    # An image must not ship with a policy that is missing our modules
+    if [ $SMOD_RC -ne 0 ]; then
+        bbfatal "semodule policy rebuild failed: $SMOD_OUT"
+    fi
 }
 ROOTFS_POSTPROCESS_COMMAND += "selinux_load_modules; "
 
@@ -130,8 +137,11 @@ IMAGE_INSTALL:append = " rpi-eeprom raspi-utils flashrom"
 # Planned: OP-TEE trusted execution environment (requires meta-arm in kas.yml)
 # IMAGE_INSTALL:append = " optee-client optee-os"
 
-# Planned: OTA updates + network hardening
-# IMAGE_INSTALL:append = " rauc nftables auditd aide"
+# RAUC A/B updates with the Raspberry Pi firmware tryboot backend
+IMAGE_INSTALL:append = " rauc securepi-update"
+
+# Planned: network hardening
+# IMAGE_INSTALL:append = " nftables auditd aide"
 
 IMAGE_INSTALL:append = " securepi-banner"
 

@@ -1,0 +1,7 @@
+[Unit]
+Description=Reboot a trial boot that did not complete in time
+DefaultDependencies=no
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/securepi/securepi-trial-timeout

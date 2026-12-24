@@ -1,0 +1,14 @@
+[Unit]
+Description=Check that this boot is healthy before RAUC commits the slot
+After=tpm-luks-unlock.service tpm-attest-provision.service tee-supplicant@teepriv0.service
+Before=boot-complete.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/securepi/securepi-boot-check
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+RequiredBy=boot-complete.target

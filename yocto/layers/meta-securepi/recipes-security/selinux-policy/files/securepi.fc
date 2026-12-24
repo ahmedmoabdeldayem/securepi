@@ -22,3 +22,12 @@
 # tee-supplicant (OP-TEE helper) and its secure storage directory
 /usr/sbin/tee-supplicant        --      system_u:object_r:tee_supplicant_exec_t:s0
 /run/securedata/tee(/.*)?               system_u:object_r:tee_supplicant_data_t:s0
+
+# RAUC update service (rauc.service and rauc-mark-good.service run it)
+/usr/bin/rauc                   --      system_u:object_r:rauc_exec_t:s0
+/run/rauc(/.*)?                         system_u:object_r:rauc_runtime_t:s0
+# Firmware mailbox, used by vcmailbox to set the tryboot flag
+/dev/vcio                       -c      system_u:object_r:vcio_device_t:s0
+# Update check, and the release it tried last (on the data partition)
+/usr/lib/securepi/securepi-update-check --      system_u:object_r:securepi_update_exec_t:s0
+/run/securedata/update(/.*)?                    system_u:object_r:securepi_update_state_t:s0

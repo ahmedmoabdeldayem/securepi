@@ -29,5 +29,5 @@
 ███████        █████  █████████████████████  ╚═╝  ╚═╝╚══════╝╚═════╝  ███████
 █████████████████████████████████████████████████████████████████████████████  
        Authorized access only. All activity is monitored and logged.
-            SecurePi v1.0 | Unauthorized access is prohibited.
+            SecurePi v\S{VERSION_ID} | Unauthorized access is prohibited.
 

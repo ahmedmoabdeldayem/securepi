@@ -35,7 +35,7 @@ No single control is trusted on its own. Secure boot assumes someone will try to
 | Attack surface | Minimal distro, no SUID busybox, sandboxed services, read-only rootfs | Persistence and privilege escalation | Done |
 | Toolchain | Stack protector, FORTIFY_SOURCE, RELRO and BIND_NOW | Stack smashing, GOT overwrites | Done |
 | Trusted execution | OP-TEE secure world, confined `tee-supplicant` | Linux, even as root, reading keys held by trusted applications | Done |
-| Updates | RAUC A/B with signed bundles and rollback | Unsigned or broken updates | Planned |
+| Updates | RAUC A/B with signed verity bundles, version check and TPM rollback floor, automatic rollback, per-slot TPM-sealed data key, confined updater | Unsigned, tampered, older or broken updates | Done |
 | Network | nftables deny by default, SSH hardening | Remote access, lateral movement | Planned |
 | Telemetry | mTLS and TLS remote syslog | Reading or forging device logs | Planned |
 
@@ -46,7 +46,7 @@ The device runs only software signed with the owner's key, and the check is anch
 ```
 BCM2712 boot ROM  verifies  bootcode / EEPROM      (RSA signature, key hash in OTP)
 EEPROM            verifies  boot.img               (signed FAT image of the boot partition)
-U-Boot            verifies  fitImage (kernel+DTB)  (FIT signature, key in the control DTB)
+U-Boot            verifies  fitImage (kernel+DTB)  (FIT signature, key in the control DTB, both inside boot.img)
 ```
 
 | Control | What it prevents | Where |
@@ -54,21 +54,32 @@ U-Boot            verifies  fitImage (kernel+DTB)  (FIT signature, key in the co
 | Public key hash burned into OTP | The root of trust is in one-time-programmable fuses. Reflashing the SD card or the SPI flash cannot change which key the chip trusts. | `securepi.conf`, `rpi-eeprom` bbappend |
 | Signed `boot.img` | In secure boot mode the EEPROM refuses a boot partition with a bad signature, so `config.txt`, `cmdline.txt`, the DTB and U-Boot cannot be edited on the card. | `securepi-bootimg` |
 | Signed FIT image | U-Boot checks the kernel and DTB against the key in its own control DTB before booting them. | `u-boot` bbappend, `securepi-fit-signature.cfg` |
-| Control DTB at a safe address | `boot.scr` loads `u-boot.dtb` at `0x08000000`, clear of the area where the kernel is unpacked. An earlier overlap caused a reset loop. | `securepi-u-boot-scr.bb` |
+| Nothing unsigned in the boot path | U-Boot runs from RAM and cannot read `boot.img`, so it used to load `boot.scr`, `u-boot.dtb`, `fitImage` and `uboot.env` from the unsigned boot partition. Now the firmware loads `u-boot.dtb` and the FIT from `boot.img` to `0x10000000` (`initramfs` in `config.txt`), U-Boot boots from a built-in command, keeps no environment and has no boot script, EFI or legacy image support. The boot partition holds only `boot.img`, `boot.sig` and firmware files that secure boot mode ignores, and PCR 8 covers everything that boots. A build check fails if a U-Boot fragment option is not applied. | `securepi-boot.cfg`, `securepi-bootimg` |
 
 **Use your own signing keys.** The repo only contains example public certificates (`keys/*.crt`), and private keys are never committed. The key that matches the OTP hash cannot be replaced, and an EEPROM signed with the wrong key will brick a locked board. See [SECURITY.md](SECURITY.md).
 
+### SD card layout (A/B slots)
+
+```
+p1 autoboot  autoboot.txt: boot_a by default, boot_b once after a tryboot reboot
+p2 boot_a    boot.img + boot.sig        p4 root_a   root filesystem + dm-verity
+p3 boot_b    boot.img + boot.sig        p5 root_b   root filesystem + dm-verity
+p6 data      LUKS2, shared by both slots
+```
+
+The same signed `boot.img` works in both slots: its `config.txt` picks `cmdline-a.txt` or `cmdline-b.txt` with a `[boot_partition=N]` filter, and each command line points dm-verity at its own root partition. There is no plain `cmdline.txt`, so if the filter were ever ignored the kernel would stop instead of mounting the other slot's root. `autoboot.txt` is not signed; it only chooses between two signed slots. After an update the new slot is booted once with the firmware's tryboot flag, and the next reboot returns to the committed slot unless the new one passed its health check and was committed (section 11).
+
 ## 2. Root filesystem integrity (dm-verity)
 
-The root filesystem is a read-only dm-verity device. A hash tree covers every 4 KiB block, and the root hash sits in `cmdline.txt` inside the signed `boot.img`, so it is protected by the secure boot chain.
+The root filesystem is a read-only dm-verity device. A hash tree covers every 4 KiB block, and the root hash sits in the kernel command line (`cmdline-a.txt` and `cmdline-b.txt`) inside the signed `boot.img`, so it is protected by the secure boot chain.
 
 This stops offline tampering: someone who takes out the SD card and plants a backdoor or edits a binary gets caught the moment a changed block is read. To change the root hash they would have to change `boot.img`, which breaks its signature and also changes PCR 8 (section 4).
 
-Implemented with the `dm-verity-img` class from meta-security, `CONFIG_DM_VERITY` and `CONFIG_DM_INIT` (no initramfs needed), and `securepi-bootimg`, which writes the verity table into `cmdline.txt`.
+Implemented with the `dm-verity-img` class from meta-security, `CONFIG_DM_VERITY` and `CONFIG_DM_INIT` (no initramfs needed), and `securepi-bootimg`, which writes the verity table of each slot into its command line.
 
 ## 3. Encrypted data partition (LUKS2)
 
-The data partition (`/dev/mmcblk0p3`, mounted at `/run/securedata` with `nosuid,nodev,noexec`) is LUKS2 with AES-XTS. A copy of the SD card only gives ciphertext. The 64-byte key is never stored on disk; it is sealed in the TPM and released at boot (section 4).
+The data partition (`/dev/mmcblk0p6`, mounted at `/run/securedata` with `nosuid,nodev,noexec`) is LUKS2 with AES-XTS. A copy of the SD card only gives ciphertext. The 64-byte key is never stored on disk; it is sealed in the TPM and released at boot (section 4).
 
 Implemented with cryptsetup, `tpm-luks-provision.sh` (one time: wipes the partition, formats it and seals a new key) and `tpm-luks-unlock.sh` (at boot: unseals the key and opens the partition).
 
@@ -79,12 +90,12 @@ The TPM (Infineon SLB9672 on the GPIO header) makes the data partition open only
 | Control | What it prevents | Where |
 |---|---|---|
 | Measured boot into PCR 8 | Linux extends PCR 8 with the firmware's own digest of the verified `boot.img`, the secure boot flags and the EEPROM version. PCR 8 identifies this exact boot. | `tpm-measure-boot.sh` |
-| Key sealed to PCR 8 (`fixedtpm\|fixedparent`, no `userwithauth`) | The TPM releases the LUKS key only when PCR 8 has the expected value. A modified image gives a different PCR 8 and the TPM refuses. Without `userwithauth` there is no password path around the policy. | `tpm-luks-provision.sh`, `tpm-luks-unlock.sh` |
+| Key sealed to PCR 8 (`fixedtpm\|fixedparent`, no `userwithauth`) | The TPM releases the LUKS key only when PCR 8 has the expected value. A modified image gives a different PCR 8 and the TPM refuses. Without `userwithauth` there is no password path around the policy. Each A/B slot has its own sealed copy (section 11). | `tpm-luks-provision.sh`, `tpm-luks-unlock.sh`, `tpm-luks-slot.sh` |
 | TPM reset on every boot (GPIO 24) | A warm reboot does not reset the TPM, so PCR values would carry over and never match. The TPM reset line is pulsed at every boot. | `tpm-reset.sh` |
 | Attestation key at `0x81010002` | A restricted ECDSA P-256 signing key under the endorsement key (`0x81010001`, standard ECC template, matches the manufacturer certificate). The TPM only lets it sign data the TPM produced, such as a quote of PCR 8 with a nonce chosen by the verifier. Both keys are kept in the TPM, so the public key a verifier enrolls stays the same across reboots and re-flashes. | `securepi-attest`, `tpm-attest-provision.service` |
 | Kernel resource manager `/dev/tpmrm0` | Replaces the `tpm2-abrmd` daemon, so there is one less privileged process. `PACKAGE_EXCLUDE` fails the build if it comes back. | `securepi-image.bb` |
 
-PCR 8 is a plain SHA-256 chain, so the expected value can be computed off-device from the `boot.img` hash before flashing.
+PCR 8 is a plain SHA-256 chain, so the expected value can be computed off-device from the `boot.img` hash before flashing. The device does the same before an update to seal the data key for the new slot (section 11).
 
 A verifier enrolls each device once. `securepi-attest enroll <dir>` exports the manufacturer EK certificate (NV `0x01C0000A`), the EK and the AK. The verifier:
 
@@ -114,11 +125,22 @@ The fix covers both directions:
 - **Unseal:** the session is salted (`tpm2_startauthsession --policy-session -c primary.ctx`). The Pi sends a salt encrypted to the TPM's public key, so both sides derive a session key a sniffer cannot compute. With `--enable-encrypt` the TPM encrypts the unseal response.
 - **Provisioning:** a salted decrypt session protects the key on its way into `tpm2_create`. It has to be an HMAC session (`--hmac-session`); a plain `tpm2_startauthsession` creates a trial session, which cannot encrypt.
 
-This stops a passive sniffer. An active device sitting between the SoC and the TPM is not handled yet; that needs a pinned TPM key and is part of the planned attestation work.
+This stops a passive sniffer.
+
+**Current gap:** the session is salted to a primary key created at every boot, not to a key whose certificate was checked. An active device sitting between the SoC and the TPM could answer in place of the TPM. Salting with the endorsement key at `0x81010001`, which attestation already verifies (section 4), would close this.
 
 ## 6. SELinux
 
-The image boots with SELinux in enforcing mode and a targeted policy. Every process, file and socket has a label, and the kernel enforces the policy, so a compromised process is limited to what its domain allows. The custom `securepi` module confines an example service (`securepi_logger_t`) to reading its config and writing its log, and gives device-mapper, login and syslog only the permissions LUKS and boot need.
+The image boots with SELinux in enforcing mode and a targeted policy. Every process, file and socket has a label, and the kernel enforces the policy, so a compromised process is limited to what its domain allows. The custom `securepi` module adds its own domains instead of leaving services in the unconfined `initrc_t`:
+
+| Domain | Service | Section |
+|---|---|---|
+| `tee_supplicant_t` | OP-TEE helper | 10 |
+| `rauc_t` | RAUC update service and its bootloader backend | 11 |
+| `securepi_update_t` | Update check | 11 |
+| `securepi_logger_t` | Example service that reads its config and writes its log | |
+
+It also gives device-mapper, login and syslog only the permissions LUKS and boot need. New domains are written in permissive mode, the rules are collected from the AVC log of a full run on the device, and then the domain is enforced.
 
 **Current gap:** the kernel is still built with `CONFIG_SECURITY_SELINUX_DEVELOP=y`, which lets root switch SELinux to permissive with `setenforce 0`. Turning this off is planned.
 
@@ -136,6 +158,7 @@ Build-time config in `securepi-hardening.cfg` and runtime settings in `99-secure
 | `STRICT_DEVMEM`, `IO_STRICT_DEVMEM` | Reading or writing physical memory through `/dev/mem` |
 | `DEBUG_FS_ALLOW_NONE`, `KGDB=n`, `MAGIC_SYSRQ=n` | Kernel debugger and SysRq on the reachable UART |
 | `KEXEC=n` | Loading a different kernel at runtime and bypassing secure boot |
+| `PANIC_ON_OOPS`, `PANIC_TIMEOUT=10`, hardware watchdog (`RuntimeWatchdogSec=15s`) | Running on after a kernel bug left memory in an unknown state, and a crashed or hung device staying down until someone power cycles it |
 | `ptrace_scope=1`, `suid_dumpable=0`, `core_pattern=\|/bin/false` | Reading other processes' memory, secrets in core dumps |
 | Network sysctls (`rp_filter`, no redirects or source routing, `syncookies`, no forwarding) | Spoofing, traffic redirection, SYN floods, routing through the device |
 
@@ -181,6 +204,242 @@ EL1    Linux                 /dev/tee0 for clients, /dev/teepriv0 for tee-suppli
 
 **Current gaps:** the Pi 5 has no TrustZone memory controller, so secure RAM is kept away from Linux by the reserved-memory node only. A kernel exploit or an unsigned kernel module (see `MODULE_SIG_FORCE` above) could still read it. There is no hardware unique key and no RPMB, so secure storage is encrypted with a fixed key and has no rollback protection. The image still ships the OP-TEE example TAs, which log to the debug UART.
 
+## 11. Updates (RAUC A/B)
+
+The device updates itself without ever overwriting the system it is running from. A bad, tampered or interrupted update cannot leave it unbootable, and an old release cannot be brought back to read the data partition.
+
+### Terms
+
+| Term | Meaning |
+|---|---|
+| Slot | One complete copy of the system. Slot A is `boot_a` (p2) with `root_a` (p4), slot B is `boot_b` (p3) with `root_b` (p5). See the [SD card layout](#sd-card-layout-ab-slots). |
+| Active slot | The slot the device is running from. It is never written during an update. |
+| Committed slot | The slot the firmware boots by default, `[all]` in `autoboot.txt`. Only a slot that has booted and passed the health check becomes committed. |
+| Bundle | The update file (`.raucb`): a SquashFS image holding the new root filesystem, the new boot partition and a manifest, with a signature appended. |
+| Manifest | `manifest.raucm` inside the bundle: compatible string, version, image names and SHA-256 checksums, and the dm-verity root hash of the bundle itself. The signature covers the manifest. |
+| Keyring | The CA certificate the device trusts for bundles, `/etc/rauc/securepi-rauc-ca.crt` on the dm-verity root. |
+| Tryboot | A one-shot firmware flag: the next reboot uses the `[tryboot]` section of `autoboot.txt` once. The firmware clears the flag, so any later reboot goes back to `[all]`. |
+| Commit | Making the new slot the default (`[all]`) after it proved that it works. |
+
+[RAUC](https://rauc.io) 1.15 does the work (layer `meta-rauc`, branch scarthgap). It runs as a D-Bus service (`rauc.service`); the `rauc` command line tool sends it requests. The Pi 5 firmware has no bootloader environment RAUC knows about, so the slot switching is a small custom backend that edits `autoboot.txt` and sets the tryboot flag.
+
+### How an update runs
+
+```
+ running slot A (committed)                         slot B (inactive)
+ ------------------------------------------------   -----------------------------
+ rauc install update.raucb (update check or operator)
+  1. check the signature against the keyring
+  2. mount the bundle through dm-verity
+  3. compatible == securepi-raspberrypi5 ?
+  4. pre-install handler: version >= running ?
+  5. write rootfs.img and boot-slot.vfat     ---->  root_b (p5), boot_b (p3)
+  6. backend set-primary B:
+       predict PCR 8 of B, seal the data key for B
+       autoboot.txt [tryboot] = B, set the tryboot flag
+ reboot (by the update check or the operator, RAUC never reboots on its own)
+                                                    7. firmware: tryboot -> boot_b
+                                                    8. secure boot checks boot.img, dm-verity root_b
+                                                    9. PCR 8 measured, data key for B unsealed
+                                                   10. securepi-boot-check passes
+                                                   11. rauc-mark-good -> backend set-state B good:
+                                                         autoboot.txt [all] = B
+                                                         data key copy of A deleted
+```
+
+If any of steps 1 to 6 fails, nothing points at slot B and the device keeps running A. If any of steps 7 to 10 fails, slot B is never committed and the next reboot returns to A.
+
+### What gets checked, and where
+
+| Check | When | What it stops | Code |
+|---|---|---|---|
+| Bundle signature (CMS) against the CA in the keyring | Before anything else | Bundles not made by the owner | `rauc/files/system.conf` (`[keyring]`), `rauc-conf.bbappend` |
+| Signer certificate has the Code Signing purpose (`check-purpose=codesign`) | With the signature | A certificate from the same CA issued for something else (for example TLS) signing updates | `system.conf` |
+| Only verity bundles (`bundle-formats=-plain`) | With the signature | The older plain format, which is checked only once before install | `system.conf` |
+| dm-verity over the bundle payload, root hash from the signed manifest | Every block, while it is read | A bundle changed after signing; the read fails with an I/O error | RAUC, kernel `DM_VERITY`, `SQUASHFS`, `BLK_DEV_LOOP` |
+| Compatible string | Before install | A bundle for another product | `system.conf`, `securepi-bundle.bb` |
+| Version not older than the running one | Pre-install handler, before any slot is touched | Installing an older, genuinely signed release with known bugs | `securepi-update/files/rauc-version-check.sh` |
+| Security version not below the rollback floor in the TPM | Pre-install handler, and the health check on every boot | Installing, or booting into, a release older than the newest security fix this device ever ran, whatever is running now | `rauc-version-check.sh`, `securepi-rollback-floor.sh`, `securepi-boot-check.sh` |
+| PCR 8 prediction checked against the current boot | `set-primary`, before the slot is armed | Sealing the data key to a wrong value | `tpm-luks/files/tpm-luks-slot.sh` |
+| Secure boot of the new `boot.img` and dm-verity of the new root | Every boot of the new slot | A slot that was written but corrupted | Firmware, U-Boot, kernel (sections 1 and 2) |
+| Health check (`securepi-boot-check`) | Before `boot-complete.target` on every boot | Committing a slot that boots but does not work | `securepi-update/files/securepi-boot-check.sh` |
+| Commit only the slot that is booted | `set-state good` | Committing a slot that never ran | `securepi-update/files/rauc-autoboot.sh` |
+
+The health check requires `tpm-reset`, `tpm-measure-boot`, `tpm-luks-unlock`, `tpm-attest-provision` and `tee-supplicant@teepriv0` to be active, SELinux to be enforcing, the root filesystem to be read-only, `/run/securedata` to be mounted, the security version not to be below the rollback floor, and `rauc status` to work. The last one tests the updater itself: a release whose RAUC service cannot answer, for example because of a mistake in its SELinux policy, could never be updated again, so it must not become the committed slot. It is `RequiredBy=boot-complete.target`, and RAUC's `rauc-mark-good.service` runs after that target, so a failed check means the slot is never marked good.
+
+### Rollback
+
+Rollback is not an extra step that has to run. The default is always the committed slot, and a new slot only replaces it after it proved itself.
+
+| What goes wrong | What happens | Tested |
+|---|---|---|
+| Bundle is tampered, signed with another key or older than the running version | Install stops. If it stopped while writing, slot B is half written, but nothing points at it | Yes |
+| Power cut while slot B is written | The device boots the committed slot A, the half-written slot B is overwritten by the next install | Yes, cut at 48 % |
+| Slot B boots but the health check fails (for example the data partition does not unlock) | The check sees the tryboot flag and reboots at once (about 10 s after power on), the firmware boots A, `rauc status` shows B as bad | Yes |
+| Kernel panic or oops on the trial boot | `PANIC_ON_OOPS` turns an oops into a panic, `PANIC_TIMEOUT=10` reboots 10 s later, the firmware boots A | Settings checked, no crash forced |
+| PID 1 hangs on the trial boot | systemd stops petting the hardware watchdog (`RuntimeWatchdogSec=15s`), the board resets, the firmware boots A | Watchdog checked active, no hang forced |
+| Trial boot stalls without a crash (a service waits forever before the health check) | `securepi-trial-timeout.timer` starts at power on, before anything that could stall. After 5 minutes a trial boot that has not reached `boot-complete.target` is rebooted, and the firmware boots A | Yes, rebooted at 302 s |
+| New release whose updater does not work | The health check runs `rauc status`, fails, and the trial boot reboots | Check runs on every boot |
+| `autoboot.txt` edited to force an old slot | The old, still signed release boots, but its copy of the data key was deleted at commit, so the data partition stays locked | Yes |
+
+On the committed slot a failed health check only reports and does not reboot: there is no better slot to go to, and a reboot loop would hide the problem.
+
+### Rollback floor
+
+The version check compares with the running release. That is not enough on its own: a device forced to boot an older slot would then accept anything newer than that old slot. The TPM therefore keeps a rollback floor.
+
+Every release has a **security version** (`SECUREPI_SECURITY_VERSION` in `securepi.conf`, a whole number from 1 to 63), shipped in `/etc/os-release` and in the bundle manifest (`[meta.securepi] security-version=`). It is not the release number: raise it only in a release that fixes a security problem, to retire every older release for good. Feature and bug fix releases keep it.
+
+| Release | `DISTRO_VERSION` | `SECUREPI_SECURITY_VERSION` |
+|---|---|---|
+| New feature | 1.4 to 1.5 | stays 1 |
+| Fixes a vulnerability in 1.5 | 1.5 to 1.6 | 1 to 2: no device that ran 1.6 accepts 1.5 or older again |
+
+The floor is a TPM NV bit field at `0x01500020`. Security version N sets bit N-1, and the floor is the highest bit set. The TPM only allows setting bits in such an index, never clearing them (an overwrite with zeros fails with `inconsistent attributes`), so the floor only goes up, and flashing the SD card does not change it. Every good boot raises it to the running release's security version (`securepi-rollback-floor raise`, from the backend's `set-state good`). A bundle below the floor is refused before install, and a release below the floor fails the health check.
+
+**Current gaps:** the owner hierarchy has no password, so root on the device can delete and recreate the index and reset the floor, and clearing the TPM erases it. An owner password or an index that only the platform hierarchy can delete would close this. The floor is not part of the data key's policy yet; binding them (`PolicyNV`) would let the TPM itself refuse the key to an old release.
+
+### The data key and A/B slots
+
+The LUKS key is sealed to PCR 8 (section 4), and PCR 8 covers `boot.img`. A new release has a new root hash in its command line, so a new `boot.img` and a new PCR 8, and the old sealed key would not open the data partition on the new slot. Each slot therefore has its own sealed copy of the same LUKS key:
+
+| Slot | TPM NV index (public, private) |
+|---|---|
+| A | `0x01500010`, `0x01500011` |
+| B | `0x01500012`, `0x01500013` |
+
+`tpm-luks-unlock` reads the booted partition from `/proc/device-tree/chosen/bootloader/partition` (2 is A, 3 is B) and unseals that slot's copy. `tpm-luks-provision` seals for the running slot and deletes both old copies.
+
+During an update, `tpm-luks-slot seal B` runs from the backend before slot B is armed:
+
+1. PCR 8 is a SHA-256 chain over three values. Only the first one changes with an update:
+   ```
+   PCR8 = SHA256( SHA256( SHA256( 0^32 || SHA256(boot.img) ) || SHA256(signed) ) || SHA256(version) )
+   ```
+   `signed` and `version` are the secure boot flags and EEPROM version from `/proc/device-tree/chosen/bootloader`.
+2. Self-check: the same formula applied to the running slot's `boot.img` must give the current PCR 8, or nothing is sealed and the install fails.
+3. The tool hashes the new `boot.img` on the target boot partition and computes the PCR 8 that slot will have.
+4. It unseals the key with the running slot's copy (salted, encrypted session), builds a PCR policy for the predicted value (`tpm2_policypcr -f`) and seals a new copy for the target slot (salted decrypt session, `fixedtpm|fixedparent`, no `userwithauth`).
+
+At commit, `tpm-luks-slot drop A` deletes the old slot's copy. The old release still boots if someone forces it, but the TPM has nothing to unseal for it.
+
+The verifier in remote attestation (section 4) needs the expected PCR 8 of every release it accepts. It can be computed with the formula above from the `boot.img` in the bundle.
+
+### Building a bundle
+
+A build makes both the SD card image and the bundle; `kas.yml` lists `securepi-image` and `securepi-bundle` as targets.
+
+1. Raise `DISTRO_VERSION` in `conf/distro/securepi.conf`. The bundle version is taken from it (`RAUC_BUNDLE_VERSION`), and so is `VERSION_ID` in `/etc/os-release`, which the downgrade check reads on the device. Versions are dotted numbers compared field by field, so `1.10` is newer than `1.9`. Raise `SECUREPI_SECURITY_VERSION` as well only if the release fixes a security problem (see [Rollback floor](#rollback-floor)).
+2. Make sure the signing key is on the build host (see [Signing keys](#signing-keys)).
+3. Build:
+   ```bash
+   kas build kas.yml
+   ls build/tmp/deploy/images/raspberrypi5/securepi-bundle-raspberrypi5.raucb
+   ```
+
+The `securepi-bundle` recipe (`inherit bundle` from meta-rauc) puts two images in the bundle:
+
+| Image in the bundle | Built by | Written to |
+|---|---|---|
+| `rootfs.img` | `securepi-image`, the ext4 root filesystem followed by its dm-verity hash tree | `root_a` or `root_b`, raw |
+| `boot-slot.vfat` | `securepi-bootimg`, a FAT image holding `boot.img` and `boot.sig` | `boot_a` or `boot_b`, raw |
+
+meta-rauc's bundle class signs the manifest with `RAUC_KEY_FILE` and `RAUC_CERT_FILE` and builds the dm-verity hash tree of the bundle.
+
+### Updating only `boot.img` or only the root filesystem
+
+A bundle always carries both, and this is on purpose:
+
+- **Root filesystem only is not possible.** The dm-verity root hash of the root filesystem is written into `cmdline-a.txt` and `cmdline-b.txt` inside `boot.img`. Any change to the root filesystem changes that hash, so `boot.img` has to be rebuilt and signed again.
+- **`boot.img` only would be unsafe.** A kernel update also changes the modules in `/lib/modules` on the root filesystem. Even when only `config.txt` or U-Boot changes, the target slot's root partition holds whatever release was installed there before, possibly a half-written one, and the new `boot.img` expects the root hash of the current release.
+- **The two halves of a slot belong together.** In `system.conf` the boot partition is a child of its root partition (`parent=rootfs.0`), so RAUC installs them as one group and never mixes slots.
+
+Smaller downloads are possible with RAUC's adaptive updates (block hash index), which reuse blocks the device already has. They are not enabled.
+
+### Getting the bundle to the device
+
+The device pulls updates; nothing is pushed to it. It runs no inbound network service (no SSH, no listening ports), so there is nothing a server could push to. `rauc.service` does not look for updates either: it only waits for D-Bus requests. The update check does the looking:
+
+| What | Behavior |
+|---|---|
+| When | 1 minute after boot, then every 30 minutes (`securepi-update-check.timer`). Rebooting the device is the way to make it check right away. |
+| Where | `UPDATE_URL` in `/etc/securepi/update.conf`. Empty by default, which turns the checks off. Set it in your own layer with a `securepi-update` bbappend that ships its own `update.conf`. |
+| Server layout | `UPDATE_URL/version` holds the newest release (for example `1.6`), `UPDATE_URL/securepi-<version>.raucb` is its bundle |
+| Newer release found | `rauc install` streams it, then the device reboots into the trial boot |
+| Same or older release, server down | Nothing happens until the next check |
+| During a trial boot | No check until the slot is committed (or rolled back). After the commit the checks go on as usual, no reboot needed |
+| Release that failed | Remembered in `/run/securedata/update/attempted` (data partition, survives reboots). A release refused by RAUC or rolled back after its trial boot is not tried again until the server has a newer one, so a bad release does not make the device reboot every 30 minutes. |
+
+The server is not trusted. The version file only decides whether an install is attempted: the signature, the downgrade check and the rollback floor are enforced on the device. A server that lies can at most make the device try a bundle it will refuse, or hold back an update. A fleet would add a random delay to the timer (`RandomizedDelaySec`), so devices do not all download at once, and use HTTPS.
+
+By hand on the console:
+
+```bash
+rauc info update.raucb                   # signer, compatible, version, images
+rauc install update.raucb                # from a local file
+rauc install https://server/update.raucb # or streamed from a web server
+reboot                                   # boots the new slot once
+rauc status                              # booted, committed (Activated), good or bad
+journalctl -u securepi-update-check      # what the update check did
+```
+
+Streaming downloads only the blocks it reads, through RAUC's NBD helper (it runs as `nobody`), and checks every block with dm-verity, so the bundle never has to fit in RAM or on disk. The web server must support HTTP range requests (nginx and Apache do, `python3 -m http.server` does not). The signature is what makes a bundle trusted, not the server; HTTPS still keeps the update private. The device needs a network connection, which the image does not configure by default.
+
+For a managed fleet (rollout groups, reports of which device runs what) `rauc-hawkbit-updater` with an Eclipse hawkBit server replaces the update check.
+
+### Keys
+
+| Key | Where it lives | Used for |
+|---|---|---|
+| RAUC CA private key (`securepi-rauc-ca.key`) | Offline, not needed by the build | Issuing bundle signing certificates. Nothing else. |
+| RAUC CA certificate (`securepi-rauc-ca.crt`) | `keys/rauc-signing/`, built into the image as `/etc/rauc/securepi-rauc-ca.crt` | The device's trust anchor for bundles. It sits on the dm-verity root, so it cannot be swapped on the device. |
+| Bundle signing key (`securepi-rauc-key.key`) | Build host only, git-ignored | Signing the manifest of every bundle |
+| Bundle signing certificate (`securepi-rauc-key.crt`) | `keys/rauc-signing/`, embedded in every bundle's signature | Letting the device build the chain signer, then CA |
+| Bootloader and FIT keys | See [Signing keys](#signing-keys) | `boot.img` in the bundle is already signed. RAUC does not check it, the firmware does on the next boot. |
+
+How the device checks a bundle: RAUC reads the CMS signature at the end of the file and verifies it over the manifest with the signer certificate. It builds the chain to the CA in the keyring, checks that the signer has the Code Signing purpose, and checks validity dates against the device clock. Only then does it trust the manifest. The manifest gives the compatible string, the version and the dm-verity root hash, and that root hash protects every byte of the payload.
+
+All keys are ECDSA P-256. The CA certificate is valid for 10 years, the signing certificate for 5. A new signing certificate from the same CA needs no change on the device. If the signing key leaks, issue a new one and ship an update that brings the new trust settings, signed while the old key is still trusted. The CA key itself should never be on a networked machine.
+
+### Implementation
+
+| File (under `yocto/layers/meta-securepi/`) | Role |
+|---|---|
+| `recipes-core/rauc/files/system.conf` | Slots, keyring, purpose check, verity-only, handlers |
+| `recipes-core/rauc/rauc-conf.bbappend` | Installs `system.conf` and the CA certificate |
+| `recipes-core/bundles/securepi-bundle.bb` | The bundle: images, version, signing key |
+| `recipes-core/securepi-update/files/rauc-autoboot.sh` | Bootloader backend. `get-primary`, `get-current`, `get-state` read `autoboot.txt` and the booted partition; `set-primary` seals the data key and arms tryboot (`vcmailbox 0x00038064 4 0 1`); `set-state good` commits and deletes the old key. `autoboot.txt` is rewritten in place (`dd conv=notrunc,fsync`), always the same 64 bytes. |
+| `recipes-core/securepi-update/files/rauc-version-check.sh` | Pre-install handler: reads `version=` and `security-version=` from the mounted bundle's `manifest.raucm` (`RAUC_BUNDLE_MOUNT_POINT`; RAUC sets `RAUC_MF_VERSION` only for bundle hooks), compares them with `VERSION_ID` and with the rollback floor |
+| `recipes-core/securepi-update/files/securepi-rollback-floor.sh` | `get` and `raise` for the rollback floor in TPM NV `0x01500020` |
+| `recipes-core/securepi-update/files/securepi-trial-timeout.*` | Reboots a trial boot that has not completed 5 minutes after power on |
+| `recipes-core/securepi-update/files/securepi-update-check.*`, `update.conf` | Pull update check at boot and every 30 minutes, installs a newer release and reboots |
+| `recipes-core/os-release/os-release.bbappend`, `securepi-bundle.bb` (`RAUC_META_SECTIONS`) | Security version in `/etc/os-release` and in the bundle manifest |
+| `recipes-core/securepi-update/files/securepi-boot-check.sh` and `.service` | Health check that gates `boot-complete.target` (including the rollback floor and `rauc status`), reboots out of a failed trial boot |
+| `recipes-core/systemd/files/10-securepi-watchdog.conf` | systemd pets the BCM2835 hardware watchdog (15 s) |
+| `recipes-security/tpm-luks/files/tpm-luks-common.sh` | Slot detection and the NV index of each slot's key |
+| `recipes-security/tpm-luks/files/tpm-luks-slot.sh` | `seal` (PCR 8 prediction, self-check, sealing) and `drop` |
+| `recipes-bsp/securepi-bootimg/securepi-bootimg_1.0.bb` | Writes `cmdline-a.txt` and `cmdline-b.txt` (dm-verity on p4 or p5, `rauc.slot=A` or `B`), the `[boot_partition=N]` filters in `config.txt`, `boot-slot.vfat` and `autoboot.txt` |
+| `wic/securepi.wks.in` | GPT layout with both slots |
+| `recipes-kernel/linux/files/securepi-hardening.cfg` | `SQUASHFS`, `SQUASHFS_XZ` and `BLK_DEV_LOOP` for bundles, `PANIC_ON_OOPS` and `PANIC_TIMEOUT=10` |
+| `recipes-security/selinux-policy/files/securepi.te`, `securepi.fc` | The `rauc_t` and `securepi_update_t` domains, and the `rauc_exec_t`, `rauc_runtime_t`, `rauc_tmp_t`, `vcio_device_t`, `securepi_update_exec_t` and `securepi_update_state_t` labels |
+
+### SELinux domain
+
+The RAUC service, the backend and the tools it starts run in their own domain, `rauc_t`, instead of the unconfined `initrc_t`. RAUC parses bundles and talks HTTP, so a bug in it must not reach the rest of the system. The rules were collected from the AVC log of a full update cycle (streamed install, trial boot, commit) with the domain in permissive mode, then enforced. A full update under enforcing logged no denials.
+
+| `rauc_t` may | `rauc_t` may not |
+|---|---|
+| Own `de.pengutronix.rauc` on D-Bus and answer the `rauc` tool | Read `/etc/shadow`, the files on the data partition or other services' data |
+| Read bundles through loop, NBD and dm-verity devices (`fixed_disk_raw_read`), fetch them over HTTP | Write raw disks other than the SD card (refpolicy `neverallow`) |
+| Write the SD card partitions, mount FAT boot partitions and bundles | Use character devices other than the TPM, `/dev/vcio`, `/dev/urandom` and the device-mapper control node. `/dev/vcio` (the firmware mailbox) has its own `vcio_device_t` label instead of the generic `device_t` |
+| Use the TPM and `/dev/vcio` | Write outside its own `/run/rauc` (`rauc_runtime_t`) and `/tmp` files (`rauc_tmp_t`) |
+
+By design it can still write the data partition (it shares the SD card's `removable_device_t` label) and unseal the data key, which it needs to seal the key for a new slot.
+
+The update check runs in `securepi_update_t`, collected the same way. It parses what the update server sends, so it may only reach HTTP ports, talk to RAUC, systemd-logind and the journal, read its configuration and write its own state directory (`securepi_update_state_t`). Installing and checking the bundle stays in `rauc_t`.
+
+**Current gap:** `autoboot.txt` on p1 is not signed. It can only choose between two signed slots, and an old slot has no data key after a commit and, if it is a release with the floor check, fails its health check, but someone with the SD card can still boot it.
+
 ## Attacks tested on hardware
 
 Each control was checked the same way: run the attack against a build without the defense, then confirm the defense stops it on the Pi.
@@ -203,6 +462,13 @@ Each control was checked the same way: run the attack against a build without th
 |---|---|---|
 | Boot a FIT kernel signed with the wrong key | U-Boot refuses it, no kernel boots | FIT signature check |
 | Flash an EEPROM or `boot.img` signed with the wrong key on a locked board | Rejected by the EEPROM | OTP-anchored secure boot |
+
+### Unsigned files on the boot partition
+
+| Attack | Result on hardware | Control |
+|---|---|---|
+| Add a line to `boot.scr` on the boot partition | Before: U-Boot ran the edited script, PCR 8 stayed the same and the data partition unlocked. After: U-Boot reads no script | Boot command built into U-Boot |
+| Put a `uboot.env` with a new `bootcmd` on the boot partition | Ignored, `Loading Environment from nowhere` | `CONFIG_ENV_IS_NOWHERE` |
 
 ### dm-verity (SD card taken out and modified on another machine)
 
@@ -248,6 +514,21 @@ The partition was restored afterwards by writing `rootfs.ext4.verity` back with 
 | Copy the device identity key to another machine | No key file anywhere, secure storage holds only encrypted blobs; root can only ask for signatures on this device | Key generated and kept inside the `securepi-keystore` TA |
 | Flash the image twice and compare the identity key from the first boot | Same key both times before the fix, a different key after it | OP-TEE PRNG seeded from the hardware RNG |
 
+### Updates
+
+| Attack | Result on hardware | Control |
+|---|---|---|
+| Flip one bit 100 MiB into a signed bundle | `rauc info` still shows a valid signature (it covers the manifest), the install fails at `data block 25600 is corrupted`, exactly the changed block, and slot B is never armed | dm-verity over the bundle |
+| Re-sign a real bundle with a self-made CA that copies our certificate names | `unable to get local issuer certificate`, nothing written | Keyring on the dm-verity root |
+| Install an older release that is genuinely signed | Before: accepted, and the update even got its own sealed data key. After: `bundle version 1.0 is older than the running 1.1, refusing the downgrade` | Pre-install version check |
+| Install a signed bundle with a newer version string but an older security version (1.6 with security version 0 on a device whose floor is 1) | `bundle security version 0 is below the rollback floor 1, refusing it` | Rollback floor in the TPM |
+| Overwrite the rollback floor index in the TPM with zeros | `inconsistent attributes`, bits can only be set | TPM NV bit field |
+| A trial boot that never completes | Rebooted by the deadline 302 s after power on | Trial boot timeout |
+| Cut the power while the new root filesystem is written (48 %) | Boots the committed slot, same PCR 8, data unlocked, `autoboot.txt` unchanged | A/B slots, commit only after a good boot |
+| Install a release whose data key cannot be unsealed | New slot boots, `tpm-luks-unlock` and the health check fail, the slot stays bad. Before: it stayed on the broken slot until someone rebooted. After: it rebooted by itself 9.8 s after power on and came back on the old slot | Health check before commit, reboot out of a failed trial boot |
+| Edit `autoboot.txt` on the SD card to boot the previous release after an update | The old release boots, the TPM has no key for it (`the handle is not correct for the use`), the data partition stays locked | Per-slot key, deleted at commit |
+| Update 1.0 to 1.1 to 1.2, from a file and streamed over HTTP | Each time the predicted PCR 8 matched the real one on the new slot, the slot unlocked the data partition and was committed | Per-slot sealing with PCR 8 prediction |
+
 ## Roadmap
 
 | Area | Status |
@@ -261,8 +542,8 @@ The partition was restored afterwards by writing `rootfs.ext4.verity` back with 
 | Encrypted TPM sessions | Done |
 | OP-TEE secure world | Done |
 | Custom OP-TEE trusted applications | Done |
-| Device identity, remote attestation, pinned TPM key | In progress |
-| RAUC A/B updates with signed bundles | Planned |
+| Device identity, remote attestation, pinned TPM key | Done |
+| RAUC A/B updates with signed bundles | Done |
 | nftables firewall, SSH hardening | Planned |
 | mTLS telemetry and remote logging | Planned |
 
@@ -295,13 +576,12 @@ pip3 install kas
 
 ### Signing keys
 
-The image is signed at build time, so create your own keys before the first
-build. The repository only contains example public certificates.
+The image is signed at build time, so create your own keys before the first build. The repository only contains example public certificates.
 
 ```bash
 git clone https://github.com/ahmedmoabdeldayem/securepi.git
 cd securepi
-mkdir -p keys/fit-signing keys/bootloader-signing keys/ta-signing
+mkdir -p keys/fit-signing keys/bootloader-signing keys/ta-signing keys/rauc-signing
 
 # FIT image (kernel + device tree), checked by U-Boot
 openssl genrsa -out keys/fit-signing/securepi-fit-key.key 2048
@@ -316,10 +596,27 @@ openssl req -batch -new -x509 -days 3650 -subj "/CN=SecurePi bootloader signing"
 
 # OP-TEE trusted applications, checked by OP-TEE before it loads them
 openssl genrsa -out keys/ta-signing/securepi-ta-key.key 3072
+
+# RAUC update bundles: a CA the device trusts, and a code signing key it issues
+cd keys/rauc-signing
+openssl req -batch -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
+  -subj "/O=SecurePi/CN=SecurePi RAUC CA" \
+  -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" \
+  -keyout securepi-rauc-ca.key -out securepi-rauc-ca.crt
+openssl req -batch -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+  -subj "/O=SecurePi/CN=SecurePi RAUC bundle signing" \
+  -keyout securepi-rauc-key.key -out securepi-rauc-key.csr
+printf '%s\n' "basicConstraints=critical,CA:FALSE" "keyUsage=critical,digitalSignature" \
+  "extendedKeyUsage=codeSigning" > signing.ext
+openssl x509 -req -days 1825 -in securepi-rauc-key.csr -CA securepi-rauc-ca.crt \
+  -CAkey securepi-rauc-ca.key -CAcreateserial -extfile signing.ext -out securepi-rauc-key.crt
+rm securepi-rauc-key.csr signing.ext securepi-rauc-ca.srl
+cd ../..
 ```
 
-Keep a backup of the private keys. Once the bootloader key hash is written to
-the OTP fuses, that key cannot be replaced.
+The build needs `securepi-rauc-key.key`, `securepi-rauc-key.crt` and `securepi-rauc-ca.crt`, but not the CA private key. Move `securepi-rauc-ca.key` off the build host once the signing certificate is issued.
+
+Keep a backup of the private keys. Once the bootloader key hash is written to the OTP fuses, that key cannot be replaced, and a signing key mistake permanently bricks a locked board. Read [SECURITY.md](SECURITY.md) before enabling OTP locking.
 
 ### Build
 
@@ -327,9 +624,7 @@ the OTP fuses, that key cannot be replaced.
 kas build kas.yml
 ```
 
-kas clones the upstream layers listed in `kas.yml` and runs
-`bitbake securepi-image`. The first build takes a few hours, later builds a few
-minutes.
+kas clones the upstream layers listed in `kas.yml` and builds the SD card image (`securepi-image`) and the signed update bundle (`securepi-bundle`). The first build takes a few hours, later builds a few minutes. To update a device that is already running, install the bundle instead of flashing (section 11).
 
 ### Flash
 
@@ -341,9 +636,7 @@ bzcat build/tmp/deploy/images/raspberrypi5/securepi-image-raspberrypi5.rootfs.wi
 
 ### First boot
 
-The image has no SSH and no Wi-Fi, so connect to the serial console (115200
-baud), for example with a Raspberry Pi Debug Probe. Log in as `securepi`
-(default password `123`) and run once as root:
+The image has no SSH and no Wi-Fi, so connect to the serial console (115200 baud), for example with a Raspberry Pi Debug Probe. Log in as `securepi` (default password `123`) and run once as root:
 
 ```bash
 tpm-luks-provision    # seals the LUKS key to this boot; wipes the data partition
@@ -359,28 +652,17 @@ yocto/layers/meta-securepi/   The SecurePi layer and distro
   conf/distro/securepi.conf     Distro policy: secure boot, dm-verity, SELinux, TPM, hardening flags
   recipes-bsp/                  TF-A armstub, U-Boot, FIT signing, signed boot.img and EEPROM, TPM overlay
   recipes-kernel/linux/         Kernel hardening fragment
-  recipes-core/                 Image, sysctl, busybox, banner, read-only rootfs support
+  recipes-core/                 Image, RAUC config, update bundle, slot switching, health check and update check, sysctl, busybox, banner
   recipes-security/             OP-TEE, SELinux policy, measured boot, TPM-sealed LUKS, attestation
 keys/                         Example public certificates; private keys are git-ignored
 ```
 
 The upstream layers (poky, meta-raspberrypi and others) are not part of this repository; `kas.yml` lists the repositories and branches.
 
-## Keys
-
-The repository contains only example public certificates. Generate your own keys for FIT, EEPROM and `boot.img` signing before building. The OTP can be written only once, and a signing key mistake permanently bricks a locked board. Read [SECURITY.md](SECURITY.md) before enabling OTP locking.
-
 ## Contributing and license
 
-Issues and pull requests are welcome. Development happens on the `dev` branch. `main` only gets changes that
-were tested on hardware, so please open pull requests against `dev`. Don't commit secrets or private keys,
-follow Scarthgap conventions, put kernel options in the config fragment and SELinux rules in
-`recipes-security/selinux-policy/`, and say what the change protects against and how you tested it.
+Issues and pull requests are welcome. Development happens on the `dev` branch. `main` only gets changes that were tested on hardware, so please open pull requests against `dev`. Don't commit secrets or private keys, follow Scarthgap conventions, put kernel options in the config fragment and SELinux rules in `recipes-security/selinux-policy/`, and say what the change protects against and how you tested it.
 
 Security problems: see [SECURITY.md](SECURITY.md).
 
-The project's own files (the meta-securepi layer and the documentation) are licensed under the
-[MIT License](LICENSE). Images built with this project also contain third-party software (the Linux kernel, U-Boot,
-BusyBox, systemd, cryptsetup, the tpm2 stack and other Yocto components) under their own licenses, mostly GPL-2.0,
-GPL-3.0, LGPL and permissive licenses. The license manifest under `build/tmp/deploy/licenses/` lists them for each
-build.
+The project's own files (the meta-securepi layer and the documentation) are licensed under the [MIT License](LICENSE). Images built with this project also contain third-party software (the Linux kernel, U-Boot, BusyBox, systemd, cryptsetup, the tpm2 stack and other Yocto components) under their own licenses, mostly GPL-2.0, GPL-3.0, LGPL and permissive licenses. The license manifest under `build/tmp/deploy/licenses/` lists them for each build.

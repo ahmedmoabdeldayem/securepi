@@ -32,15 +32,17 @@ do_deploy[depends] += " \
     virtual/kernel:do_deploy \
     u-boot:do_deploy \
     rpi-bootfiles:do_deploy \
-    securepi-u-boot-scr:do_deploy \
     tpm-overlay:do_deploy \
     rpi-eeprom:do_deploy \
     securepi-armstub:do_deploy \
     ${@'${DM_VERITY_IMAGE}:do_image_${DM_VERITY_IMAGE_TYPE}' if d.getVar('DM_VERITY_IMAGE') else ''} \
 "
 
-# Block device holding the verity data + hash tree (rootfs partition in securepi.wks.in)
-VERITY_ROOT_DEV ?= "/dev/mmcblk0p2"
+# Root partitions of slots A and B (securepi.wks.in), each holding the verity
+# data + hash tree. CMDLINE_ROOT is the root= that rpi-cmdline writes.
+ROOT_DEV_A ?= "/dev/mmcblk0p4"
+ROOT_DEV_B ?= "/dev/mmcblk0p5"
+CMDLINE_ROOT ?= "/dev/mmcblk0p2"
 
 # Re-run do_deploy when the signing key file content changes.
 # Without this, swapping keys/bootloader-signing/ and rebuilding would reuse
@@ -69,39 +71,53 @@ do_deploy() {
     cp "${DEPLOY}/bootfiles/config.txt" "${STAGE}/"
     cp "${DEPLOY}/bootfiles/cmdline.txt" "${STAGE}/" 2>/dev/null || true
 
-    # dm-verity: replace the plain root= with a verity device the kernel creates
-    # itself (CONFIG_DM_INIT). The table carries the root hash, so the rootfs is
-    # now covered by this boot.img's signature and by its PCR 8 measurement.
-    if [ -n "${DM_VERITY_IMAGE}" ]; then
-        ENV="${STAGING_VERITY_DIR}/${DM_VERITY_IMAGE}.${DM_VERITY_IMAGE_TYPE}.verity.env"
-        [ -f "${ENV}" ] || bbfatal "dm-verity env ${ENV} missing: image not built with dm-verity-img?"
-        v() { sed -n "s/^$1=//p" "${ENV}"; }
+    # One kernel command line per slot, chosen by the partition the firmware
+    # booted from, so the same signed boot.img works in both slots. There is
+    # no plain cmdline.txt: if the filter is not applied the kernel gets no
+    # root= and stops, rather than mounting the other slot's root.
+    grep -q "root=${CMDLINE_ROOT}" "${STAGE}/cmdline.txt" || \
+        bbfatal "cmdline.txt has no root=${CMDLINE_ROOT} to replace"
+    for SLOT in a b; do
+        if [ "${SLOT}" = a ]; then DEV="${ROOT_DEV_A}"; else DEV="${ROOT_DEV_B}"; fi
+        # rauc.slot tells RAUC which slot is running (root= is /dev/dm-0)
+        RAUC_SLOT="rauc.slot=$(echo ${SLOT} | tr a-z A-Z)"
+        ROOT="root=${DEV}"
+        # dm-verity: replace the plain root= with a verity device the kernel
+        # creates itself (CONFIG_DM_INIT). The table carries the root hash, so
+        # the rootfs is covered by this boot.img's signature and by its PCR 8
+        # measurement.
+        if [ -n "${DM_VERITY_IMAGE}" ]; then
+            ENV="${STAGING_VERITY_DIR}/${DM_VERITY_IMAGE}.${DM_VERITY_IMAGE_TYPE}.verity.env"
+            [ -f "${ENV}" ] || bbfatal "dm-verity env ${ENV} missing: image not built with dm-verity-img?"
+            v() { sed -n "s/^$1=//p" "${ENV}"; }
 
-        DATA_BLOCKS=$(v DATA_BLOCKS)
-        DATA_BS=$(v DATA_BLOCK_SIZE)
-        HASH_BS=$(v HASH_BLOCK_SIZE)
-        DATA_SIZE=$(v DATA_SIZE)
-        ROOT_HASH=$(v ROOT_HASH)
-        SALT=$(v SALT)
-        for X in "$DATA_BLOCKS" "$DATA_BS" "$HASH_BS" "$DATA_SIZE" "$ROOT_HASH" "$SALT"; do
-            [ -n "$X" ] || bbfatal "incomplete dm-verity env ${ENV}"
-        done
+            DATA_BLOCKS=$(v DATA_BLOCKS)
+            DATA_BS=$(v DATA_BLOCK_SIZE)
+            HASH_BS=$(v HASH_BLOCK_SIZE)
+            DATA_SIZE=$(v DATA_SIZE)
+            ROOT_HASH=$(v ROOT_HASH)
+            SALT=$(v SALT)
+            for X in "$DATA_BLOCKS" "$DATA_BS" "$HASH_BS" "$DATA_SIZE" "$ROOT_HASH" "$SALT"; do
+                [ -n "$X" ] || bbfatal "incomplete dm-verity env ${ENV}"
+            done
 
-        SECTORS=$(expr ${DATA_BLOCKS} \* ${DATA_BS} / 512)
-        # The class runs veritysetup with --hash-offset=DATA_SIZE, which writes a
-        # one-block verity superblock there; the hash tree starts after it.
-        HASH_START=$(expr ${DATA_SIZE} / ${HASH_BS} + 1)
-        # No corruption-mode flag: a tampered block returns EIO to the reader
-        # (dmesg: "dm-verity ... data block N is corrupted").
-        TABLE="0 ${SECTORS} verity 1 ${VERITY_ROOT_DEV} ${VERITY_ROOT_DEV} ${DATA_BS} ${HASH_BS} ${DATA_BLOCKS} ${HASH_START} $(v HASH_ALGORITHM) ${ROOT_HASH} ${SALT}"
+            SECTORS=$(expr ${DATA_BLOCKS} \* ${DATA_BS} / 512)
+            # The class runs veritysetup with --hash-offset=DATA_SIZE, which writes a
+            # one-block verity superblock there; the hash tree starts after it.
+            HASH_START=$(expr ${DATA_SIZE} / ${HASH_BS} + 1)
+            # No corruption-mode flag: a tampered block returns EIO to the reader
+            # (dmesg: "dm-verity ... data block N is corrupted").
+            TABLE="0 ${SECTORS} verity 1 ${DEV} ${DEV} ${DATA_BS} ${HASH_BS} ${DATA_BLOCKS} ${HASH_START} $(v HASH_ALGORITHM) ${ROOT_HASH} ${SALT}"
+            ROOT="dm-mod.create=\"vroot,,,ro,${TABLE}\" dm-mod.waitfor=${DEV} root=/dev/dm-0 ro"
+            bbnote "dm-verity root hash ${ROOT_HASH}"
+        fi
+        sed "s#root=${CMDLINE_ROOT}#${ROOT} ${RAUC_SLOT}#" "${STAGE}/cmdline.txt" > "${STAGE}/cmdline-${SLOT}.txt"
+        bbnote "cmdline-${SLOT}.txt: $(cat ${STAGE}/cmdline-${SLOT}.txt)"
+    done
+    rm "${STAGE}/cmdline.txt"
+    printf '%s\n' "" "[boot_partition=2]" "cmdline=cmdline-a.txt" \
+        "[boot_partition=3]" "cmdline=cmdline-b.txt" "[all]" >> "${STAGE}/config.txt"
 
-        grep -q "root=${VERITY_ROOT_DEV}" "${STAGE}/cmdline.txt" || \
-            bbfatal "cmdline.txt has no root=${VERITY_ROOT_DEV} to replace"
-        sed -i "s#root=${VERITY_ROOT_DEV}#dm-mod.create=\"vroot,,,ro,${TABLE}\" dm-mod.waitfor=${VERITY_ROOT_DEV} root=/dev/dm-0 ro#" \
-            "${STAGE}/cmdline.txt"
-        bbnote "dm-verity root hash ${ROOT_HASH}"
-        bbnote "cmdline.txt: $(cat ${STAGE}/cmdline.txt)"
-    fi
     # Use customer-signed bootcode.bin if available (from rpi-eeprom:do_deploy).
     # program_pubkey=1 in the EEPROM config triggers OTP burning only after verifying
     # this signed bootcode on the FAT partition. Falls back to unsigned for non-secure builds.
@@ -124,14 +140,15 @@ do_deploy() {
     # by default on RPi5)
     cp "${DEPLOY}/kernel_2712-optee.img" "${STAGE}/kernel_2712.img"
 
-    # U-Boot device tree with embedded FIT signing public key
-    cp "${DEPLOY}/u-boot.dtb" "${STAGE}/u-boot.dtb"
-
-    # Signed FIT image (kernel + DTB bundle, verified by U-Boot)
-    cp "${DEPLOY}/fitImage" "${STAGE}/fitImage"
-
-    # U-Boot boot script
-    cp "${DEPLOY}/boot.scr" "${STAGE}/boot.scr"
+    # U-Boot reads nothing from the SD card (securepi-boot.cfg): the firmware
+    # loads this blob from boot.img to 0x10000000 (initramfs in config.txt).
+    # Layout: u-boot.dtb with the FIT public key, zero-padded to 64 KiB, then
+    # the signed FIT (kernel + DTB) at 0x10010000.
+    DTB_SIZE=$(stat -c %s "${DEPLOY}/u-boot.dtb")
+    [ "${DTB_SIZE}" -le 65536 ] || bbfatal "u-boot.dtb is ${DTB_SIZE} bytes, over the 64 KiB slot"
+    cp "${DEPLOY}/u-boot.dtb" "${STAGE}/securepi-boot.bin"
+    truncate -s 65536 "${STAGE}/securepi-boot.bin"
+    cat "${DEPLOY}/fitImage" >> "${STAGE}/securepi-boot.bin"
 
     # Board DTBs: only the essential RPi5 B board DTB.
     # CM5 variants and versioned timestamped copies are excluded: each long filename
@@ -185,6 +202,21 @@ do_deploy() {
 
     install -m 0644 "${WORKDIR}/boot.img"     "${DEPLOYDIR}/boot.img"
     install -m 0644 "${WORKDIR}/boot.img.sig" "${DEPLOYDIR}/boot.sig"
+
+    # Boot slot image for RAUC bundles: a FAT filesystem with only boot.img
+    # and boot.sig, written raw to the inactive boot partition
+    # boot.img is sparse: size the slot from its apparent size, not du
+    SLOT_KB=$(expr $(stat -c %s "${WORKDIR}/boot.img") / 1024 + 4096)
+    rm -f "${WORKDIR}/boot-slot.vfat"
+    mkdosfs -F 32 -n "boot" -C "${WORKDIR}/boot-slot.vfat" ${SLOT_KB}
+    mcopy -i "${WORKDIR}/boot-slot.vfat" "${WORKDIR}/boot.img" ::/boot.img
+    mcopy -i "${WORKDIR}/boot-slot.vfat" "${WORKDIR}/boot.img.sig" ::/boot.sig
+    install -m 0644 "${WORKDIR}/boot-slot.vfat" "${DEPLOYDIR}/boot-slot.vfat"
+
+    # A/B slot selector for the autoboot partition: boot_a (p2) by default,
+    # boot_b (p3) once after a tryboot reboot
+    printf '%s\n' "[all]" "tryboot_a_b=1" "boot_partition=2" \
+        "[tryboot]" "boot_partition=3" > "${DEPLOYDIR}/autoboot.txt"
     bbnote "boot.img (FAT32) signed and deployed: $(ls -lh ${DEPLOYDIR}/boot.img | awk '{print $5}')"
 }
 
