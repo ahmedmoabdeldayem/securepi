@@ -36,7 +36,7 @@ No single control is trusted on its own. Secure boot assumes someone will try to
 | Toolchain | Stack protector, FORTIFY_SOURCE, RELRO and BIND_NOW | Stack smashing, GOT overwrites | Done |
 | Trusted execution | OP-TEE secure world, confined `tee-supplicant` | Linux, even as root, reading keys held by trusted applications | Done |
 | Updates | RAUC A/B with signed verity bundles, version check and TPM rollback floor, automatic rollback, per-slot TPM-sealed data key, confined updater | Unsigned, tampered, older or broken updates | Done |
-| Network | nftables deny by default, in and out, egress tied to services | Remote access, a compromised service reaching the network or phoning home | Done |
+| Network | nftables deny by default, in and out, egress and name lookups tied to services | Remote access, a compromised service reaching the network, phoning home or tunnelling data through DNS | Done |
 | Telemetry | mTLS and TLS remote syslog | Reading or forging device logs | Planned |
 
 ## 1. Secure boot chain
@@ -442,28 +442,51 @@ The update check runs in `securepi_update_t`, collected the same way. It parses 
 
 ## 12. Network firewall (nftables)
 
-The device drops every packet by default, in both directions, and only lets through what a named service actually needs. There is no inbound service to reach, and a compromised process cannot open a port, scan the network or phone home.
+The device drops every packet by default, in both directions, and only lets through what a named service needs. There is no inbound service to reach, and a compromised process cannot open a port, scan the network or phone home.
 
-The ruleset (`/etc/nftables.conf`) is a single `inet` table with three base chains, each with a `drop` policy:
+### Ruleset
 
-- **input:** drops everything except loopback traffic, replies to connections the device itself started (`ct state established,related`), the IPv6 neighbour and router discovery needed to get an address, and DHCP replies. Broadcast and multicast from the LAN are dropped without logging so they do not flood the log. Anything else is logged, rate limited, as `nft-drop-in`.
-- **forward:** drops everything. The device is not a router.
-- **output:** drops everything except traffic from a service that is allowed to talk on a given port. Anything else is logged as `nft-drop-out`.
+`/etc/nftables.conf` holds a single `inet` table. Each base chain has a `drop` policy:
 
-Outbound access is tied to the service, not to a user or an address. systemd already places each service in its own control group (cgroup); the firewall keeps a named set per permission, and a drop-in on each allowed unit (`NFTSet=cgroup:inet:securepi:...`) adds that service's cgroup to the set while it runs and removes it when it stops. The output rules match on cgroup membership, so a process outside those services, for example a login shell or an exploited daemon, has no network access. Root can still move a process into an allowed service's cgroup, so each permission is also limited in where it leads.
+| Chain | Accepts | Everything else |
+|---|---|---|
+| `input` | Loopback, replies to connections the device started (`ct state established,related`), IPv6 neighbour and router discovery with hop limit 255, DHCP and DHCPv6 replies | Broadcast and multicast dropped silently, the rest logged as `nft-drop-in` |
+| `forward` | Nothing, the device is not a router | Dropped |
+| `output` | Neighbour discovery, and new connections from allowed services only (table below) | Logged as `nft-drop-out` |
 
-| Service | Allowed out |
-|---|---|
-| `systemd-networkd` | DHCP (UDP 67, 547) |
-| `systemd-resolved` | DNS (TCP and UDP 53), to nameservers on the local network only |
-| `systemd-timesyncd` | NTP (UDP 123), name lookups |
-| `rauc`, `securepi-update-check` | HTTP and HTTPS (TCP 80, 443) for updates, name lookups |
+Log lines are rate limited. Packets that conntrack cannot match (`ct state invalid`) are dropped without a log line and counted, so `nft list ruleset` shows how many there were.
 
-Name resolution is forced through the local `systemd-resolved` stub at `127.0.0.53` (`RESOLV_CONF = "stub-resolv"`), so only `systemd-resolved` reaches a DNS server. A process cannot pick its own nameserver and send packets straight to it. Asking the stub is a way out as well, because the resolver forwards any name it is given (DNS tunnelling), so lookups over `127.0.0.53` are limited to the services in the `dns_clients` set; any other process is dropped and logged. The resolver's local socket and D-Bus interface do not pass through the firewall: there SELinux decides, and none of the device's confined service domains may use them. As the resolver only reaches nameservers on the local network, the public fallback servers are turned off (`FallbackDNS=`). Other layers add their own egress rules through `/etc/nftables.d/*.nft` and a cgroup set of their own.
+### Egress tied to services
 
-The firewall loads before any network interface comes up (`before network-pre.target`), and the boot health check that gates an A/B commit requires it to be active, so a release whose firewall fails to load is never committed and, on a trial boot, reboots back to the old slot.
+Outbound access belongs to a service, not to a user or an address. systemd places each service in its own control group (cgroup). The firewall keeps a named set per permission, and a drop-in on each allowed unit (`NFTSet=cgroup:inet:securepi:<set>`) adds the service's cgroup to that set while it runs. The output rules match on the cgroup of the socket, so a process outside those services, for example a login shell or an exploited daemon, has no network access.
 
-**Current gaps:** changing the ruleset needs `CAP_NET_ADMIN`, which unconfined root on the serial console still has, so root can run `nft flush ruleset` and remove the firewall. Root can also move a shell into an allowed service's cgroup and use its permission: DNS then reaches only nameservers on the local network, but NTP and update traffic still go to any address, and root may still tunnel data through the resolver's D-Bus interface. Closing that is the same work as the console password and `sudo` defaults in [SECURITY.md](SECURITY.md): confine or lock down the interactive shell. An allowed service can still smuggle data inside its own DNS queries, and a nameserver on the local network (the router) forwards them; limiting that needs query monitoring and the authenticated telemetry planned next.
+| Service | Allowed out | Name lookups |
+|---|---|---|
+| `systemd-networkd` | DHCP (UDP 67, 547) | No |
+| `systemd-resolved` | DNS (TCP and UDP 53), to nameservers on the local network only | Is the resolver |
+| `systemd-timesyncd` | NTP (UDP 123) | Yes |
+| `rauc`, `securepi-update-check` | HTTP and HTTPS (TCP 80, 443) | Yes |
+
+### Name resolution
+
+All lookups go through the `systemd-resolved` stub at `127.0.0.53` (`RESOLV_CONF = "stub-resolv"`), and only the resolver may send packets to a nameserver, so a process cannot pick a nameserver of its own.
+
+The stub is also a way out: the resolver forwards any name it is asked for, so data can leave encoded in query names (DNS tunnelling). Lookups over `127.0.0.53` are therefore limited to the services in the `dns_clients` set, and any other process is dropped and logged. The resolver's local socket and D-Bus interface do not pass through the firewall. There SELinux decides, and none of the device's confined service domains may use them.
+
+The resolver only reaches nameservers on private or link-local addresses (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`, `fe80::/10`), so a process that joins its cgroup cannot reach a server on the internet. The public fallback servers are turned off (`FallbackDNS=`) because the firewall would drop them anyway.
+
+### Boot order and other layers
+
+The firewall loads before any network interface comes up (`Before=network-pre.target`). The boot health check that gates an A/B commit requires it to be active, so a release whose ruleset fails to load is never committed and a trial boot of it falls back to the old slot.
+
+Other layers add rules through `/etc/nftables.d/*.nft`: a set of their own, rules in the `output_extra` chain, and their services added to `dns_clients` when they need name lookups.
+
+**Current gaps:**
+
+- Changing the ruleset needs `CAP_NET_ADMIN`, which unconfined root on the serial console still has, so root can run `nft flush ruleset`.
+- Root can move a shell into an allowed service's cgroup and use its permission. DNS then only reaches nameservers on the local network, but NTP and update traffic still go to any address. Root can also tunnel data through the resolver's D-Bus interface.
+- Closing both is the same work as the console password and `sudo` defaults in [SECURITY.md](SECURITY.md): confine or lock down the interactive shell.
+- An allowed service can still encode data in its own DNS queries, and the router forwards them. Limiting that needs query monitoring and the authenticated telemetry planned next.
 
 ## Attacks tested on hardware
 
@@ -558,14 +581,14 @@ The partition was restored afterwards by writing `rootfs.ext4.verity` back with 
 
 | Attack | Result on hardware | Control |
 |---|---|---|
-| Open a backdoor on port 4444 and connect to it from another machine on the LAN | Before: a root shell, `/etc/shadow` readable. After: the connection times out, logged as `nft-drop-in DPT=4444` | input policy drop |
-| From a process on the device, connect out to an arbitrary host (phone home) | Before: the host received the device's hostname, `id` and serial. After: dropped, logged as `nft-drop-out`, nothing received | output policy drop, egress tied to services |
-| `wget` to the internet from a process that is not an allowed service | Dropped, logged as `nft-drop-out DPT=80`, while name resolution itself still works | Egress tied to services |
-| Send a DNS query straight to a rogue nameserver instead of the system resolver | Dropped, logged as `nft-drop-out DPT=53` | Only `systemd-resolved` is allowed out on port 53 |
-| From a process that is not an allowed service, smuggle data out inside DNS query names through the resolver stub (DNS tunnelling) | Before: the resolver forwarded the query and the data left. After: dropped at the stub, logged as `nft-drop-out OUT=lo DST=127.0.0.53` | Stub lookups limited to `dns_clients` |
-| The same through `resolvectl` (D-Bus) as unconfined root | Not blocked: the resolver forwards the query | None for unconfined root, confined service domains are denied by SELinux (see the gap above) |
-| As unconfined root, move the shell into the `systemd-resolved` cgroup and connect out on port 53 | Before: reached an arbitrary host. After: an internet host is dropped and logged as `nft-drop-out`, a host on the local network is still reached | Resolver limited to local nameservers (see the gap above) |
-| As unconfined root, run `nft flush ruleset`, then repeat the attacks above | The firewall is gone and the attacks work again | None: root has `CAP_NET_ADMIN` (see the gap above) |
+| Open a backdoor on port 4444 and connect to it from another machine on the LAN | Before: a root shell, `/etc/shadow` readable. After: the connection times out, logged as `nft-drop-in DPT=4444` | `input` policy drop |
+| From a process on the device, connect out to an arbitrary host (phone home) | Before: the host received the device's hostname, `id` and serial. After: dropped, logged as `nft-drop-out`, nothing received | `output` policy drop, egress tied to services |
+| `wget` to the internet from a process that is not an allowed service | Dropped, logged as `nft-drop-out DPT=80` | Egress tied to services |
+| Send a DNS query straight to a rogue nameserver | Dropped, logged as `nft-drop-out DPT=53` | Only `systemd-resolved` may send DNS |
+| From a process that is not an allowed service, encode data in DNS query names sent to the stub (DNS tunnelling) | Before: the resolver forwarded the query and the data left. After: dropped at the stub, logged as `nft-drop-out OUT=lo DST=127.0.0.53` | Stub lookups limited to `dns_clients` |
+| The same through `resolvectl` (D-Bus) as unconfined root | Not blocked, the resolver forwards the query | SELinux denies this to confined service domains, not to unconfined root (see the gaps above) |
+| As unconfined root, move the shell into the `systemd-resolved` cgroup and connect out on port 53 | Before: reached any host. After: an internet host is dropped and logged, a host on the local network is still reached | Resolver limited to local nameservers |
+| As unconfined root, run `nft flush ruleset`, then repeat the attacks above | The firewall is gone until the next boot and the attacks work again | None, root has `CAP_NET_ADMIN` (see the gaps above) |
 
 ## Roadmap
 
@@ -692,7 +715,7 @@ yocto/layers/meta-securepi/   The SecurePi layer and distro
   recipes-bsp/                  TF-A armstub, U-Boot, FIT signing, signed boot.img and EEPROM, TPM overlay
   recipes-kernel/linux/         Kernel hardening fragment
   recipes-core/                 Image, RAUC config, update bundle, slot switching, health check and update check, sysctl, busybox, banner
-  recipes-security/             OP-TEE, SELinux policy, measured boot, TPM-sealed LUKS, attestation
+  recipes-security/             OP-TEE, SELinux policy, measured boot, TPM-sealed LUKS, attestation, nftables firewall
 keys/                         Example public certificates; private keys are git-ignored
 ```
 
