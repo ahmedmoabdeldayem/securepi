@@ -149,6 +149,33 @@ IMAGE_INSTALL:append = " rauc securepi-update"
 # Deny-by-default firewall: no inbound connections, outbound only for named services
 IMAGE_INSTALL:append = " securepi-firewall"
 
+# glib only recommends the MIME database, a desktop tool nothing here uses
+BAD_RECOMMENDATIONS += "shared-mime-info"
+
+# Programs that do not need root rights on this device lose their SUID bit:
+# root is locked, sudo is the way to root, nothing mounts as a user, and the
+# SELinux sandbox is not used. The D-Bus activation helper stays SUID but only
+# the message bus may run it. The build fails if any other SUID or SGID file
+# appears, so a new package cannot add one unnoticed.
+SECUREPI_SUID_DROP = "/usr/bin/su.shadow /usr/bin/newgrp.shadow \
+                      /usr/bin/mount.util-linux /usr/bin/umount.util-linux \
+                      /usr/sbin/seunshare"
+SECUREPI_SUID_ALLOWED = "/usr/bin/sudo /usr/sbin/unix_chkpwd \
+                         /usr/libexec/dbus-daemon-launch-helper"
+securepi_suid() {
+    for f in ${SECUREPI_SUID_DROP}; do
+        [ -e ${IMAGE_ROOTFS}$f ] && chmod u-s,g-s ${IMAGE_ROOTFS}$f
+    done
+    chmod 4754 ${IMAGE_ROOTFS}/usr/libexec/dbus-daemon-launch-helper
+    for f in $(cd ${IMAGE_ROOTFS} && find . -xdev -type f \( -perm -4000 -o -perm -2000 \) | sed 's/^\.//'); do
+        case " ${SECUREPI_SUID_ALLOWED} " in
+            *" $f "*) ;;
+            *) bbfatal "Unexpected SUID or SGID file in the image: $f" ;;
+        esac
+    done
+}
+ROOTFS_POSTPROCESS_COMMAND += "securepi_suid; "
+
 # Optional key-only SSH (SECUREPI_SSH in the distro configuration)
 IMAGE_INSTALL:append = "${@' securepi-ssh' if d.getVar('SECUREPI_SSH') == '1' else ''}"
 
