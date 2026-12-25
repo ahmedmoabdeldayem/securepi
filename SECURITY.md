@@ -50,4 +50,6 @@ TPM owner hierarchy has no password. The nftables firewall ties outbound
 access and name lookups to services, but unconfined root on the console can
 remove it (`nft flush ruleset`) or borrow an allowed service's cgroup, and root
 or an allowed service can still tunnel data out through DNS queries. Optional
-SSH logs users into the same unconfined domain as the console.
+SSH logs users into the same unconfined domain as the console. DNS servers come
+from DHCPv4, which is not authenticated, so a rogue DHCP server on the local
+network can still set them.

@@ -32,11 +32,11 @@ No single control is trusted on its own. Secure boot assumes someone will try to
 | Attestation | Persistent TPM attestation key, PCR 8 quotes over a verifier nonce | A server trusting a replayed or invented health report | Done |
 | Runtime | SELinux in enforcing mode | A compromised process doing anything it wants | Done |
 | Kernel | Hardened kernel config and sysctl settings | Memory corruption exploits, info leaks, debug interfaces | Done |
-| Attack surface | Minimal distro, no SUID busybox, sandboxed services, read-only rootfs | Persistence and privilege escalation | Done |
+| Attack surface | Minimal distro, no SUID busybox, SUID allowlist, sandboxed services, read-only rootfs | Persistence and privilege escalation | Done |
 | Toolchain | Stack protector, FORTIFY_SOURCE, RELRO and BIND_NOW | Stack smashing, GOT overwrites | Done |
 | Trusted execution | OP-TEE secure world, confined `tee-supplicant` | Linux, even as root, reading keys held by trusted applications | Done |
 | Updates | RAUC A/B with signed verity bundles, version check and TPM rollback floor, automatic rollback, per-slot TPM-sealed data key, confined updater | Unsigned, tampered, older or broken updates | Done |
-| Network | nftables deny by default, in and out, egress and name lookups tied to services | Remote access, a compromised service reaching the network, phoning home or tunnelling data through DNS | Done |
+| Network | nftables deny by default, in and out, egress and name lookups tied to services, no DNS from router advertisements, random IPv6 addresses | Remote access, a compromised service reaching the network, phoning home or tunnelling data through DNS, forged DNS servers on the LAN | Done |
 | Remote access | Optional SSH, off by default: keys only, one user, no forwarding, host key on the encrypted partition, LAN only and rate limited | Password guessing, stolen or changing host keys, tunnels through the device | Done |
 | Telemetry | mTLS and TLS remote syslog | Reading or forging device logs | Planned |
 
@@ -175,6 +175,7 @@ Modules are signed (`MODULE_SIG`), but unsigned modules are not refused yet: `MO
 | No SUID busybox (`BUSYBOX_SPLIT_SUID=0`) | A common local privilege escalation path |
 | Sandboxed syslog (`NoNewPrivileges`, `ProtectSystem=full`, `ProtectHome`, `ProtectKernel*`, `RestrictAddressFamilies=AF_UNIX`, `MemoryDenyWriteExecute`) | A compromised logger gaining privileges, running shellcode or using the network |
 | Root login disabled, console user `securepi` | Logging in as root directly |
+| SUID allowlist: only `sudo`, `unix_chkpwd` and the D-Bus activation helper (message bus group only) keep the SUID bit, and the build fails on any other SUID or SGID file | Privilege escalation through setuid programs the device does not need (`su`, `newgrp`, `mount`, `umount`, `seunshare` had it before) |
 
 **Current gap:** `securepi` has passwordless `sudo`, and the default console password is `123`, so anyone with the serial console and the default password gets root. Both are listed in [SECURITY.md](SECURITY.md) as defaults to change.
 
@@ -477,6 +478,12 @@ The stub is also a way out: the resolver forwards any name it is asked for, so d
 
 The resolver only reaches nameservers on private or link-local addresses (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`, `fe80::/10`), so a process that joins its cgroup cannot reach a server on the internet. The public fallback servers are turned off (`FallbackDNS=`) because the firewall would drop them anyway.
 
+### Network configuration
+
+Router advertisements and DHCPv6 replies are not authenticated: any machine on the link can send them, and a single forged router advertisement used to be enough to add a DNS server (see the penetration test below). The wired network therefore takes DNS servers from DHCPv4 only (`UseDNS=no` for router advertisements and DHCPv6, in a drop-in for `80-wired.network`).
+
+IPv6 addresses are generated from a secret (RFC 7217, `stable-privacy` and `prefixstable`) instead of the MAC address, so they do not identify the board or follow it across networks. The machine ID that keys them is created at boot on the read-only root, so the addresses also change on every boot.
+
 ### Boot order and other layers
 
 The firewall loads before any network interface comes up (`Before=network-pre.target`). The boot health check that gates an A/B commit requires it to be active, so a release whose ruleset fails to load is never committed and a trial boot of it falls back to the old slot.
@@ -489,6 +496,8 @@ Other layers add rules through `/etc/nftables.d/*.nft`: a set of their own, rule
 - Root can move a shell into an allowed service's cgroup and use its permission. DNS then only reaches nameservers on the local network, but NTP and update traffic still go to any address. Root can also tunnel data through the resolver's D-Bus interface.
 - Closing both is the same work as the console password and `sudo` defaults in [SECURITY.md](SECURITY.md): confine or lock down the interactive shell.
 - An allowed service can still encode data in its own DNS queries, and the router forwards them. Limiting that needs query monitoring and the authenticated telemetry planned next.
+- DHCPv4 is not authenticated either: a rogue DHCP server that answers before the real one can still set the DNS server. TLS certificate checks, the SSH host key and signed update bundles are not affected by forged DNS answers, only availability is.
+- Log lines are rate limited for the whole ruleset (10 per minute), so during a port scan most drops are not logged.
 
 ## 13. Remote access (optional SSH)
 
@@ -631,6 +640,30 @@ Attacked first with stock OpenSSH (Yocto defaults, port 22 open), then with `SEC
 | Open 8 connections in a row from one address | 4 accepted, the rest dropped and logged as `nft-drop-in DPT=22` | Per-address rate limit |
 | Look for failed logins in the logs | Before: nothing, sshd could not write to `/dev/log`. After: `Invalid user admin from <address>` | SELinux logging rule |
 
+### Penetration test of the whole device
+
+After the single controls above, the whole device was attacked the way an attacker would go about it: reconnaissance, the reachable service, the local network, a compromised service, then the binaries themselves.
+
+| Starting point | What the attacker reaches | Stopped by |
+|---|---|---|
+| Internet | Nothing, every port on the public IPv6 address is filtered | Device firewall, in addition to the router |
+| Local network | SSH only, keys only and rate limited | Firewall, sshd configuration |
+| Compromised service | Its own secrets and its own network permissions | File permissions, its SELinux domain, per-service egress |
+| Serial console or an authorized SSH key | Root | Nothing yet: default password and passwordless `sudo` (see [SECURITY.md](SECURITY.md)) |
+| Removed SD card | Nothing readable, nothing changeable unnoticed | LUKS with a TPM-sealed key, dm-verity, secure boot |
+
+| Test | Result on hardware | Fixed by |
+|---|---|---|
+| TCP scan of all ports, IPv4 and IPv6 | Only port 22 open, everything else filtered. On the device, nothing listens that is not planned | - |
+| UDP scan of the 100 most common ports | All `open\|filtered`, no answers | - |
+| Fingerprint SSH | OpenSSH 9.6 with current algorithms and strict key exchange (Terrapin). The version falls in the regreSSHion range (CVE-2024-6387), but the Yocto recipe carries the fix: a false positive for scanners that only read the version | - |
+| Send one forged IPv6 router advertisement with a DNS server (RDNSS) from another machine on the LAN | Before: the device added the attacker as a DNS server at once. After: ignored | `UseDNS=no` for router advertisements and DHCPv6 |
+| Read the device's IPv6 addresses | Before: derived from the MAC address (EUI-64), which identifies the board on every network. After: random | `stable-privacy`, `prefixstable` |
+| List SUID and SGID files | Before: 8, five of them not needed and the D-Bus helper executable by anyone. After: 3, and the build fails on any new one | SUID allowlist |
+| List the SELinux domain of every process | Every service in its own domain, only the login session unconfined | - |
+| As a service user, read other secrets, write system paths, run `sudo` or `nft` | Denied, only its own secrets are readable | File permissions |
+| Run `checksec` on all 355 programs | NX on all of them, PIE and full RELRO on all but one prebuilt Raspberry Pi 4 tool (`vl805`). Missing stack canaries only in programs without stack buffers | `vl805` and an unused desktop tool removed |
+
 ## Roadmap
 
 | Area | Status |
@@ -648,6 +681,7 @@ Attacked first with stock OpenSSH (Yocto defaults, port 22 open), then with `SEC
 | RAUC A/B updates with signed bundles | Done |
 | nftables deny-by-default firewall | Done |
 | Optional key-only SSH | Done |
+| Penetration test of the whole device | Done |
 | mTLS telemetry and remote logging | Planned |
 
 ## Hardware and host
