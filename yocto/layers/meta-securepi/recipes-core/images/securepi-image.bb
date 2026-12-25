@@ -156,7 +156,9 @@ BAD_RECOMMENDATIONS += "shared-mime-info"
 # root is locked, sudo is the way to root, nothing mounts as a user, and the
 # SELinux sandbox is not used. The D-Bus activation helper stays SUID but only
 # the message bus may run it. The build fails if any other SUID or SGID file
-# appears, so a new package cannot add one unnoticed.
+# appears, so a new package cannot add one unnoticed. It runs right before
+# the image is written: read-only-rootfs removes some packages (shadow among
+# them) only after the rootfs postprocess commands.
 SECUREPI_SUID_DROP = "/usr/bin/su.shadow /usr/bin/newgrp.shadow \
                       /usr/bin/mount.util-linux /usr/bin/umount.util-linux \
                       /usr/sbin/seunshare"
@@ -174,7 +176,7 @@ securepi_suid() {
         esac
     done
 }
-ROOTFS_POSTPROCESS_COMMAND += "securepi_suid; "
+IMAGE_PREPROCESS_COMMAND:append = " securepi_suid; "
 
 # Optional key-only SSH (SECUREPI_SSH in the distro configuration)
 IMAGE_INSTALL:append = "${@' securepi-ssh' if d.getVar('SECUREPI_SSH') == '1' else ''}"
