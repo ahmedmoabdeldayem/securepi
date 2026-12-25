@@ -37,6 +37,7 @@ No single control is trusted on its own. Secure boot assumes someone will try to
 | Trusted execution | OP-TEE secure world, confined `tee-supplicant` | Linux, even as root, reading keys held by trusted applications | Done |
 | Updates | RAUC A/B with signed verity bundles, version check and TPM rollback floor, automatic rollback, per-slot TPM-sealed data key, confined updater | Unsigned, tampered, older or broken updates | Done |
 | Network | nftables deny by default, in and out, egress and name lookups tied to services | Remote access, a compromised service reaching the network, phoning home or tunnelling data through DNS | Done |
+| Remote access | Optional SSH, off by default: keys only, one user, no forwarding, host key on the encrypted partition, LAN only and rate limited | Password guessing, stolen or changing host keys, tunnels through the device | Done |
 | Telemetry | mTLS and TLS remote syslog | Reading or forging device logs | Planned |
 
 ## 1. Secure boot chain
@@ -161,6 +162,7 @@ Build-time config in `securepi-hardening.cfg` and runtime settings in `99-secure
 | `PANIC_ON_OOPS`, `PANIC_TIMEOUT=10`, hardware watchdog (`RuntimeWatchdogSec=15s`) | Running on after a kernel bug left memory in an unknown state, and a crashed or hung device staying down until someone power cycles it |
 | `ptrace_scope=1`, `suid_dumpable=0`, `core_pattern=\|/bin/false` | Reading other processes' memory, secrets in core dumps |
 | Network sysctls (`rp_filter`, no redirects or source routing, `syncookies`, no forwarding) | Spoofing, traffic redirection, SYN floods, routing through the device |
+| `printk` console level 4 | Firewall and other info messages flooding the serial console (they stay in `dmesg` and the logs) |
 
 Modules are signed (`MODULE_SIG`), but unsigned modules are not refused yet: `MODULE_SIG_FORCE` is planned. `/proc/config.gz` is also still enabled (`IKCONFIG_PROC`) and will be removed together with the SELinux develop option.
 
@@ -358,7 +360,7 @@ Smaller downloads are possible with RAUC's adaptive updates (block hash index), 
 
 ### Getting the bundle to the device
 
-The device pulls updates; nothing is pushed to it. It runs no inbound network service (no SSH, no listening ports), so there is nothing a server could push to. `rauc.service` does not look for updates either: it only waits for D-Bus requests. The update check does the looking:
+The device pulls updates; nothing is pushed to it. By default it runs no inbound network service (SSH is optional, section 13), so there is nothing a server could push to. `rauc.service` does not look for updates either: it only waits for D-Bus requests. The update check does the looking:
 
 | What | Behavior |
 |---|---|
@@ -450,7 +452,7 @@ The device drops every packet by default, in both directions, and only lets thro
 
 | Chain | Accepts | Everything else |
 |---|---|---|
-| `input` | Loopback, replies to connections the device started (`ct state established,related`), IPv6 neighbour and router discovery with hop limit 255, DHCP and DHCPv6 replies | Broadcast and multicast dropped silently, the rest logged as `nft-drop-in` |
+| `input` | Loopback, replies to connections the device started (`ct state established,related`), IPv6 neighbour and router discovery with hop limit 255, DHCP and DHCPv6 replies, inbound services added by other layers (`input_extra`, for example SSH) | Broadcast and multicast dropped silently, the rest logged as `nft-drop-in` |
 | `forward` | Nothing, the device is not a router | Dropped |
 | `output` | Neighbour discovery, and new connections from allowed services only (table below) | Logged as `nft-drop-out` |
 
@@ -479,7 +481,7 @@ The resolver only reaches nameservers on private or link-local addresses (`10.0.
 
 The firewall loads before any network interface comes up (`Before=network-pre.target`). The boot health check that gates an A/B commit requires it to be active, so a release whose ruleset fails to load is never committed and a trial boot of it falls back to the old slot.
 
-Other layers add rules through `/etc/nftables.d/*.nft`: a set of their own, rules in the `output_extra` chain, and their services added to `dns_clients` when they need name lookups.
+Other layers add rules through `/etc/nftables.d/*.nft`: a set of their own, rules in the `input_extra` and `output_extra` chains, and their services added to `dns_clients` when they need name lookups.
 
 **Current gaps:**
 
@@ -487,6 +489,31 @@ Other layers add rules through `/etc/nftables.d/*.nft`: a set of their own, rule
 - Root can move a shell into an allowed service's cgroup and use its permission. DNS then only reaches nameservers on the local network, but NTP and update traffic still go to any address. Root can also tunnel data through the resolver's D-Bus interface.
 - Closing both is the same work as the console password and `sudo` defaults in [SECURITY.md](SECURITY.md): confine or lock down the interactive shell.
 - An allowed service can still encode data in its own DNS queries, and the router forwards them. Limiting that needs query monitoring and the authenticated telemetry planned next.
+
+## 13. Remote access (optional SSH)
+
+The image has no SSH unless it is built with `SECUREPI_SSH = "1"`. Then it runs OpenSSH with a configuration that replaces the stock one completely (`recipes-connectivity/openssh`), so no default is left over.
+
+| Control | What it prevents |
+|---|---|
+| Public keys only (`AuthenticationMethods publickey`, no password or keyboard-interactive login) | Guessing the console password over the network |
+| Keys from `/etc/ssh/authorized_keys/%u` on the read-only root, set at build time (`SECUREPI_SSH_AUTHORIZED_KEYS`) | A session adding a key of its own to come back later |
+| `AllowUsers securepi`, `PermitRootLogin no`, `MaxAuthTries 3`, `LoginGraceTime 20` | Logging in as root or as another user, slow guessing on one connection |
+| `DisableForwarding yes`, `PermitTunnel no`, no `sftp` subsystem | Using the device as a jump host or proxy, reaching services that only listen on loopback |
+| ed25519 keys, sntrup761 or curve25519 key exchange, ChaCha20-Poly1305 or AES-GCM | Downgrades to old algorithms, recorded sessions decrypted later with a quantum computer |
+| One ed25519 host key on the LUKS data partition (`/run/securedata/ssh`), created after the partition is unlocked | A new host key on every boot, which trains users to accept the man-in-the-middle warning; copying the host key from a removed SD card |
+| Firewall: port 22 from private and link-local addresses only, at most 4 new connections per minute per address (`input_extra`) | Reaching SSH from outside the local network, fast guessing from one address |
+| SELinux: `sshd_t` may write to the system log, its own type for the key directory | Failed logins leaving no trace (sshd could not log before) |
+| `LogLevel VERBOSE` | Logins without a record of which key was used |
+
+The stock read-only-rootfs setup keeps host keys in `/var/run/ssh`, a RAM disk, so they change on every boot. With `SECUREPI_SSH = "1"`, `sshdgenkeys.service` waits for `tpm-luks-unlock.service` and creates the key in the data partition. If the partition is not unlocked, SSH does not start, rather than falling back to a throwaway key. The key survives reboots and A/B updates, and is replaced only when the data partition is provisioned again.
+
+SSH log messages go to the system log (`/var/log/messages`, facility `auth`), not to the journal.
+
+**Current gaps:**
+
+- An SSH login lands in `unconfined_t`, like the serial console (the `ssh_sysadm_login` boolean is set when SSH is enabled). With the default passwordless `sudo`, an authorized key is full root. Confining the interactive shell, listed under the firewall gaps above, applies to SSH as well.
+- The rate limit counts per source address. Guessing is pointless without passwords, but many addresses on the local network can still open many connections.
 
 ## Attacks tested on hardware
 
@@ -590,6 +617,20 @@ The partition was restored afterwards by writing `rootfs.ext4.verity` back with 
 | As unconfined root, move the shell into the `systemd-resolved` cgroup and connect out on port 53 | Before: reached any host. After: an internet host is dropped and logged, a host on the local network is still reached | Resolver limited to local nameservers |
 | As unconfined root, run `nft flush ruleset`, then repeat the attacks above | The firewall is gone until the next boot and the attacks work again | None, root has `CAP_NET_ADMIN` (see the gaps above) |
 
+### SSH
+
+Attacked first with stock OpenSSH (Yocto defaults, port 22 open), then with `SECUREPI_SSH = "1"`.
+
+| Attack | Result on hardware | Control |
+|---|---|---|
+| Guess passwords from another machine on the LAN | Before: `securepi` / `123` was accepted, and only the missing SELinux rule for SSH logins kept the attacker from a shell. After: only `publickey` is offered | Keys only |
+| Log in as `root` or `admin` with a valid key | `Permission denied (publickey)` | `PermitRootLogin no`, `AllowUsers` |
+| Connect with an old cipher (`aes128-cbc`) | `no matching cipher found` | Current algorithms only |
+| Forward a port through the device to the resolver stub, open a SOCKS proxy to the router | Before: sshd accepted the tunnels, the firewall dropped the traffic (sshd has no egress permission). After: `administratively prohibited`, logged | `DisableForwarding`, egress firewall |
+| Reboot and compare the host key fingerprint | Before: a new key on every boot, `REMOTE HOST IDENTIFICATION HAS CHANGED` on the client. After: the same key across reboots and updates | Host key on the data partition |
+| Open 8 connections in a row from one address | 4 accepted, the rest dropped and logged as `nft-drop-in DPT=22` | Per-address rate limit |
+| Look for failed logins in the logs | Before: nothing, sshd could not write to `/dev/log`. After: `Invalid user admin from <address>` | SELinux logging rule |
+
 ## Roadmap
 
 | Area | Status |
@@ -606,7 +647,7 @@ The partition was restored afterwards by writing `rootfs.ext4.verity` back with 
 | Device identity, remote attestation, pinned TPM key | Done |
 | RAUC A/B updates with signed bundles | Done |
 | nftables deny-by-default firewall | Done |
-| SSH hardening (no SSH in the image today) | Planned |
+| Optional key-only SSH | Done |
 | mTLS telemetry and remote logging | Planned |
 
 ## Hardware and host
@@ -614,7 +655,7 @@ The partition was restored afterwards by writing `rootfs.ext4.verity` back with 
 | | |
 |---|---|
 | Target | Raspberry Pi 5, microSD card, SPI TPM 2.0 module on the GPIO header (tested with an Infineon SLB9672 board from LetsTrust) |
-| Console | 3.3 V UART at 115200 baud, for example the Raspberry Pi Debug Probe. The image has no SSH and no Wi-Fi. |
+| Console | 3.3 V UART at 115200 baud, for example the Raspberry Pi Debug Probe. The image has no Wi-Fi and, unless enabled, no SSH. |
 | Build host | Linux (native or VM), ARM64 or x86-64, 100 GB or more free disk (see Getting started) |
 | Yocto | Scarthgap (5.0 LTS), `linux-raspberrypi` 6.12, systemd |
 
@@ -688,6 +729,26 @@ kas build kas.yml
 
 kas clones the upstream layers listed in `kas.yml` and builds the SD card image (`securepi-image`) and the signed update bundle (`securepi-bundle`). The first build takes a few hours, later builds a few minutes. To update a device that is already running, install the bundle instead of flashing (section 11).
 
+### Optional SSH
+
+SSH is off by default. To build an image with SSH for the `securepi` user, put the allowed public keys in a file (one per line) and add an overlay for kas:
+
+```yaml
+# ssh.yml
+header:
+  version: 14
+local_conf_header:
+  ssh: |
+    SECUREPI_SSH = "1"
+    SECUREPI_SSH_AUTHORIZED_KEYS = "/home/user/securepi-authorized-keys"
+```
+
+```bash
+kas build kas.yml:ssh.yml
+```
+
+The host key is created once the data partition is unlocked, so on a freshly flashed device SSH answers after `tpm-luks-provision` (see First boot). Then connect from the local network with `ssh securepi@<device address>`.
+
 ### Flash
 
 ```bash
@@ -698,7 +759,7 @@ bzcat build/tmp/deploy/images/raspberrypi5/securepi-image-raspberrypi5.rootfs.wi
 
 ### First boot
 
-The image has no SSH and no Wi-Fi, so connect to the serial console (115200 baud), for example with a Raspberry Pi Debug Probe. Log in as `securepi` (default password `123`) and run once as root:
+The image has no Wi-Fi and, unless enabled, no SSH, so connect to the serial console (115200 baud), for example with a Raspberry Pi Debug Probe. Log in as `securepi` (default password `123`) and run once as root:
 
 ```bash
 tpm-luks-provision    # seals the LUKS key to this boot; wipes the data partition
@@ -713,6 +774,7 @@ kas.yml                       Upstream layers and branches used by the build
 yocto/layers/meta-securepi/   The SecurePi layer and distro
   conf/distro/securepi.conf     Distro policy: secure boot, dm-verity, SELinux, TPM, hardening flags
   recipes-bsp/                  TF-A armstub, U-Boot, FIT signing, signed boot.img and EEPROM, TPM overlay
+  recipes-connectivity/         Optional SSH: hardened sshd configuration, authorized keys, firewall rule
   recipes-kernel/linux/         Kernel hardening fragment
   recipes-core/                 Image, RAUC config, update bundle, slot switching, health check and update check, sysctl, busybox, banner
   recipes-security/             OP-TEE, SELinux policy, measured boot, TPM-sealed LUKS, attestation, nftables firewall

@@ -1,0 +1,53 @@
+# SecurePi sshd configuration: key-only logins for one user, no forwarding of
+# any kind, current algorithms only. Replaces the stock file and its
+# read-only-rootfs variant, so no default from them is left.
+
+Port 22
+
+# One ed25519 host key, kept on the encrypted data partition: it survives
+# reboots and updates and cannot be copied from a removed SD card
+HostKey /run/securedata/ssh/ssh_host_ed25519_key
+
+# Public keys only, from a root-owned file on the read-only root (the user
+# cannot add keys of their own). No passwords, no root, one allowed user.
+AuthenticationMethods publickey
+PubkeyAuthentication yes
+AuthorizedKeysFile /etc/ssh/authorized_keys/%u
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+HostbasedAuthentication no
+PermitEmptyPasswords no
+PermitRootLogin no
+AllowUsers securepi
+StrictModes yes
+# PAM still runs the account and session checks
+UsePAM yes
+
+# Slow down guessing: few tries, a short window to log in
+LoginGraceTime 20
+MaxAuthTries 3
+MaxSessions 2
+
+# A session gives a shell and nothing else: no port, socket, agent or X11
+# forwarding, no tunnel devices, no environment from the client, no sftp
+DisableForwarding yes
+PermitTunnel no
+PermitUserEnvironment no
+PermitUserRC no
+
+# Current algorithms only
+HostKeyAlgorithms ssh-ed25519
+PubkeyAcceptedAlgorithms ssh-ed25519
+KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org
+Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com
+MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com
+
+# Drop sessions whose client stopped answering (about one minute)
+ClientAliveInterval 15
+ClientAliveCountMax 4
+Compression no
+UseDNS no
+
+# VERBOSE logs the fingerprint of the key used for every login
+SyslogFacility AUTH
+LogLevel VERBOSE

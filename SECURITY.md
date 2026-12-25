@@ -3,8 +3,8 @@
 SecurePi is a reference implementation of a hardened Linux stack for the
 Raspberry Pi 5 (secure boot, dm-verity, LUKS with a TPM-sealed key, SELinux,
 kernel hardening, OP-TEE, remote attestation, signed A/B updates, a
-deny-by-default firewall). It is not a finished product. Read the notes below
-before you build anything you rely on.
+deny-by-default firewall, optional key-only SSH). It is not a finished product.
+Read the notes below before you build anything you rely on.
 
 ## Reporting a vulnerability
 
@@ -25,7 +25,7 @@ bench and not fine on a deployed or networked device.
 | Default | Where | What to do |
 |---|---|---|
 | Console password `123` for the `securepi` user | `recipes-core/images/securepi-image.bb` | Replace the `-p '$6$...'` hash with your own (`openssl passwd -6`). The root filesystem is read-only, so the password is fixed at build time, and every build that uses the shipped hash has the same password. |
-| Passwordless `sudo` for `securepi` | `recipes-extended/sudo/files/securepi-sudo` | Together with the default password this gives root to anyone on the serial console. Remove `NOPASSWD` once you have your own password. |
+| Passwordless `sudo` for `securepi` | `recipes-extended/sudo/files/securepi-sudo` | Together with the default password this gives root to anyone on the serial console, and with SSH enabled to anyone holding an authorized key. Remove `NOPASSWD` once you have your own password. |
 | Example signing keys | `keys/` | The committed `.crt` files are example public certificates. Create your own keys for FIT, EEPROM and `boot.img`, trusted application and update bundle signing (see Getting started in the [README](README.md)). Private keys are git-ignored and are not in this repository. |
 
 ## OTP is permanent
@@ -49,4 +49,5 @@ is not signed, and root on the device can reset the rollback floor because the
 TPM owner hierarchy has no password. The nftables firewall ties outbound
 access and name lookups to services, but unconfined root on the console can
 remove it (`nft flush ruleset`) or borrow an allowed service's cgroup, and root
-or an allowed service can still tunnel data out through DNS queries.
+or an allowed service can still tunnel data out through DNS queries. Optional
+SSH logs users into the same unconfined domain as the console.
