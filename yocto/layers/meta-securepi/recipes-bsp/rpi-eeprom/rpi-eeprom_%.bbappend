@@ -13,6 +13,13 @@
 # a signed pieeprom-*-signed.bin is placed alongside it and packaged
 # into the rpi-eeprom image package.
 
+# vl805 updates the firmware of the VL805 USB controller, which only the
+# Pi 4 has. It is a prebuilt 32-bit binary without PIE or full RELRO: not
+# shipped on the Pi 5.
+do_install:append() {
+    rm -f ${D}${bindir}/vl805
+}
+
 EEPROM_SIGN_ENABLE ?= "0"
 EEPROM_SIGN_KEYDIR ?= ""
 EEPROM_SIGN_KEYNAME ?= ""
