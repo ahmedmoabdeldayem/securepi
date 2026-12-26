@@ -45,6 +45,9 @@ done
 install -d -m 2755 -g systemd-journal "$DIR/$ID"
 restorecon -R "$DIR"
 
+# Created from this script the mount point would be labelled as a boot
+# script's log directory, which mount may not mount onto
 install -d "$TARGET"
+restorecon "$TARGET"
 mount --bind "$DIR" "$TARGET"
 journalctl --flush
