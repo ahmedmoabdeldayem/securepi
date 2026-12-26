@@ -2,12 +2,13 @@
 # securepi-journal-setup start|stop
 #
 # Move the journal to the encrypted data partition, which is unlocked late in
-# the boot. journald keeps everything in /run/log/journal until then, and the
-# flush at the end copies the whole boot over. At shutdown the journal goes
-# back to RAM before the partition is unmounted.
+# the boot, and seal it (Forward Secure Sealing). journald keeps everything
+# in /run/log/journal until then. At shutdown the journal goes back to RAM
+# before the partition is unmounted.
 set -e
 
 DIR=/run/securedata/journal
+MID=/run/securedata/machine-id
 # /var/log is a symlink into /var/volatile, and mount may not follow
 # symlinks (SELinux), so it gets the real path
 TARGET=$(readlink -f /var/log)/journal
@@ -15,17 +16,25 @@ TARGET=$(readlink -f /var/log)/journal
 if [ "${1:-start}" = stop ]; then
     journalctl --relinquish-var
     umount "$TARGET"
+    # The stable machine ID lives on the data partition as well
+    umount /etc/machine-id
     exit 0
 fi
 
-ID=$(cat /etc/machine-id)
-install -d "$DIR"
+# The read-only root has no machine ID, so systemd makes up a new one at every
+# boot. The journal directory and the sealing key are tied to the machine ID:
+# keep one per device on the data partition instead.
+if [ ! -s "$MID" ]; then
+    tr -d '-' < /proc/sys/kernel/random/uuid > "$MID.new"
+    chmod 0444 "$MID.new"
+    mv "$MID.new" "$MID"
+fi
+restorecon "$MID"
+ID=$(cat "$MID")
+BOOT_ID=$(cat /etc/machine-id)
 
-# journald writes to /var/log/journal/<machine ID>, and the machine ID is
-# generated at every boot on the read-only root. journald does not follow a
-# symlink there, so the directory of the previous boots is renamed to the
-# current ID instead: one directory holds every boot, journalctl lists them
-# all and the size limit covers all of them.
+# Journals written under earlier machine IDs move into the device's directory
+install -d "$DIR"
 for OLD in "$DIR"/*; do
     if [ -L "$OLD" ]; then
         rm -f "$OLD"
@@ -50,4 +59,30 @@ restorecon -R "$DIR"
 install -d "$TARGET"
 restorecon "$TARGET"
 mount --bind "$DIR" "$TARGET"
+
+# journald reads the machine ID when it starts: restart it with the stable
+# one. What it logged before the restart stays readable: the RAM journal of
+# this boot moves into the device's directory as archived files.
+if [ "$BOOT_ID" != "$ID" ]; then
+    mount --bind "$MID" /etc/machine-id
+    systemctl restart systemd-journald
+    for F in /run/log/journal/"$BOOT_ID"/*.journal; do
+        if [ -e "$F" ]; then
+            NAME=${F##*/}
+            mv "$F" "$DIR/$ID/${NAME%.journal}@boot-$BOOT_ID.journal~"
+        fi
+    done
+fi
 journalctl --flush
+
+# Forward Secure Sealing: the sealing key on the device changes every 15
+# minutes and the old one is erased, so entries sealed before a compromise
+# cannot be changed without journalctl --verify noticing. The verification
+# key is shown once on the console only: whoever holds it could forge seals,
+# so it must be kept off the device.
+if [ ! -e "$DIR/$ID/fss" ]; then
+    KEY=$(journalctl --setup-keys --interval=15min 2>/dev/null)
+    journalctl --rotate
+    printf '\n*** Journal verification key for this device, store it off the device:\n*** %s\n\n' \
+        "$KEY" > /dev/console
+fi

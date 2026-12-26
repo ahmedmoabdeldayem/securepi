@@ -1,4 +1,4 @@
-module securepi 1.30.0;
+module securepi 1.31.0;
 
 require {
     type kernel_t;
@@ -554,13 +554,16 @@ allow sshd_t unconfined_t:key link;
 
 ########################################
 # Persistent journal: securepi-journal.service bind-mounts the journal
-# directory of the data partition onto /var/log/journal. mount may mount onto
-# that directory and nothing else of the journal.
+# directory of the data partition onto /var/log/journal, and the device's
+# machine ID onto /etc/machine-id (journald reads it when it starts).
 ########################################
 require {
     type mount_t;
     type systemd_journal_t;
+    type etc_runtime_t;
     class dir mounton;
+    class file mounton;
 }
 
 allow mount_t systemd_journal_t:dir mounton;
+allow mount_t etc_runtime_t:file mounton;

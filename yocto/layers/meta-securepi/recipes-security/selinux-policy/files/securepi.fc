@@ -31,8 +31,10 @@
 # Update check, and the release it tried last (on the data partition)
 /usr/lib/securepi/securepi-update-check --      system_u:object_r:securepi_update_exec_t:s0
 /run/securedata/update(/.*)?                    system_u:object_r:securepi_update_state_t:s0
-# Persistent journal on the data partition, labelled like /var/log/journal
+# Persistent journal on the data partition, labelled like /var/log/journal,
+# and the device's machine ID, labelled like /etc/machine-id
 /run/securedata/journal(/.*)?           system_u:object_r:systemd_journal_t:s0
+/run/securedata/machine-id      --      system_u:object_r:etc_runtime_t:s0
 # SSH host keys on the data partition (optional SSH)
 /run/securedata/ssh             -d      system_u:object_r:securepi_ssh_keydir_t:s0
 /run/securedata/ssh/.*          --      system_u:object_r:sshd_key_t:s0

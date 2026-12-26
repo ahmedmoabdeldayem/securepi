@@ -1,7 +1,7 @@
 SUMMARY = "Persistent journal on the encrypted data partition"
 DESCRIPTION = "Keeps the systemd journal across reboots on the LUKS data \
-partition, with a size limit, and makes it the only log: syslog messages go \
-straight into the journal."
+partition, with a size limit and Forward Secure Sealing, and makes it the \
+only log: syslog messages go straight into the journal."
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 
