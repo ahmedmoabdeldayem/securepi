@@ -479,6 +479,8 @@ The stub is also a way out: the resolver forwards any name it is asked for, so d
 
 The resolver only reaches nameservers on private or link-local addresses (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`, `fe80::/10`), so a process that joins its cgroup cannot reach a server on the internet. The public fallback servers are turned off (`FallbackDNS=`) because the firewall would drop them anyway.
 
+DNSSEC validation is off (`DNSSEC=no`). systemd is built with gcrypt for journal sealing, which gives the resolver DNSSEC support as well, and home routers often forward answers without the proofs DNSSEC needs for unsigned domains: in `allow-downgrade` mode every lookup of such a name failed. The connections that follow a lookup are protected by TLS certificate checks, SSH host keys and signed update bundles.
+
 ### Network configuration
 
 Router advertisements and DHCPv6 replies are not authenticated: any machine on the link can send them, and a single forged router advertisement used to be enough to add a DNS server (see the penetration test below). The wired network therefore takes DNS servers from DHCPv4 only (`UseDNS=no` for router advertisements and DHCPv6, in a drop-in for `80-wired.network`).
