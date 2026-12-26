@@ -1,4 +1,4 @@
-module securepi 1.31.0;
+module securepi 1.32.0;
 
 require {
     type kernel_t;
@@ -567,3 +567,15 @@ require {
 
 allow mount_t systemd_journal_t:dir mounton;
 allow mount_t etc_runtime_t:file mounton;
+
+# journalctl --setup-keys writes the sealing key below /var/log/journal (a
+# symlink into /var/volatile) for the machine ID it reads from /etc/machine-id
+require {
+    type systemd_journal_init_t;
+    type var_log_t;
+    class lnk_file read;
+    class file { open read getattr };
+}
+
+allow systemd_journal_init_t var_log_t:lnk_file read;
+allow systemd_journal_init_t etc_runtime_t:file { open read getattr };
