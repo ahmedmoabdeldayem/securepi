@@ -3,7 +3,7 @@
 SecurePi is a reference implementation of a hardened Linux stack for the
 Raspberry Pi 5 (secure boot, dm-verity, LUKS with a TPM-sealed key, SELinux,
 kernel hardening, OP-TEE, remote attestation, signed A/B updates, a
-deny-by-default firewall, optional key-only SSH). It is not a finished product.
+deny-by-default firewall, optional key-only SSH, a persistent sealed journal). It is not a finished product.
 Read the notes below before you build anything you rely on.
 
 ## Reporting a vulnerability
@@ -52,4 +52,6 @@ remove it (`nft flush ruleset`) or borrow an allowed service's cgroup, and root
 or an allowed service can still tunnel data out through DNS queries. Optional
 SSH logs users into the same unconfined domain as the console. DNS servers come
 from DHCPv4, which is not authenticated, so a rogue DHCP server on the local
-network can still set them.
+network can still set them. The journal is persistent and sealed, but root can
+still delete it, and `journalctl --verify` can report false failures for files
+that span a journald restart.

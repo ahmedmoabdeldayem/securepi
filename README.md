@@ -38,6 +38,7 @@ No single control is trusted on its own. Secure boot assumes someone will try to
 | Updates | RAUC A/B with signed verity bundles, version check and TPM rollback floor, automatic rollback, per-slot TPM-sealed data key, confined updater | Unsigned, tampered, older or broken updates | Done |
 | Network | nftables deny by default, in and out, egress and name lookups tied to services, no DNS from router advertisements, random IPv6 addresses | Remote access, a compromised service reaching the network, phoning home or tunnelling data through DNS, forged DNS servers on the LAN | Done |
 | Remote access | Optional SSH, off by default: keys only, one user, no forwarding, host key on the encrypted partition, LAN only and rate limited | Password guessing, stolen or changing host keys, tunnels through the device | Done |
+| Logging | One persistent journal on the encrypted partition, size limit, Forward Secure Sealing | Traces lost on reboot, logs read from a removed SD card, silent changes to sealed entries | Done |
 | Telemetry | mTLS and TLS remote syslog | Reading or forging device logs | Planned |
 
 ## 1. Secure boot chain
@@ -173,7 +174,7 @@ Modules are signed (`MODULE_SIG`), but unsigned modules are not refused yet: `MO
 | Read-only root filesystem plus dm-verity | Writing a backdoor to `/`; a remount gets caught by dm-verity |
 | Minimal distro (no X11, Wayland, OpenGL, Vulkan, Bluetooth, 3G, NFC; no `debug-tweaks`) | Less code to exploit, no debug shortcuts in the image |
 | No SUID busybox (`BUSYBOX_SPLIT_SUID=0`) | A common local privilege escalation path |
-| Sandboxed syslog (`NoNewPrivileges`, `ProtectSystem=full`, `ProtectHome`, `ProtectKernel*`, `RestrictAddressFamilies=AF_UNIX`, `MemoryDenyWriteExecute`) | A compromised logger gaining privileges, running shellcode or using the network |
+| No separate syslog or klogd daemon: journald takes `/dev/log` and the kernel log itself | Two more daemons that see every log message |
 | Root login disabled, console user `securepi` | Logging in as root directly |
 | SUID allowlist: only `sudo`, `unix_chkpwd` and the D-Bus activation helper (message bus group only) keep the SUID bit, and the build fails on any other SUID or SGID file | Privilege escalation through setuid programs the device does not need (`su`, `newgrp`, `mount`, `umount`, `seunshare` had it before) |
 
@@ -517,12 +518,39 @@ The image has no SSH unless it is built with `SECUREPI_SSH = "1"`. Then it runs 
 
 The stock read-only-rootfs setup keeps host keys in `/var/run/ssh`, a RAM disk, so they change on every boot. With `SECUREPI_SSH = "1"`, `sshdgenkeys.service` waits for `tpm-luks-unlock.service` and creates the key in the data partition. If the partition is not unlocked, SSH does not start, rather than falling back to a throwaway key. The key survives reboots and A/B updates, and is replaced only when the data partition is provisioned again.
 
-SSH log messages go to the system log (`/var/log/messages`, facility `auth`), not to the journal.
+SSH log messages go to the journal like everything else (`journalctl -t sshd`).
 
 **Current gaps:**
 
 - An SSH login lands in `unconfined_t`, like the serial console (the `ssh_sysadm_login` boolean is set when SSH is enabled). With the default passwordless `sudo`, an authorized key is full root. Confining the interactive shell, listed under the firewall gaps above, applies to SSH as well.
 - The rate limit counts per source address. Guessing is pointless without passwords, but many addresses on the local network can still open many connections.
+
+## 14. Logging
+
+All logs go to one place, the systemd journal. There is no separate syslog daemon: messages sent to `/dev/log` (sshd, `logger`, other daemons) and the kernel log are stored in the journal directly.
+
+| Control | What it prevents |
+|---|---|
+| Journal on the LUKS data partition (`/run/securedata/journal`), bind-mounted on `/var/log/journal` by `securepi-journal.service` once the partition is unlocked | Traces of an intrusion or a crash disappearing on the next reboot, logs read from a removed SD card |
+| The part of the boot before the unlock is kept in RAM and moved over | Losing the early boot |
+| One machine ID per device, kept on the data partition and given to journald after the unlock | Every boot in its own journal directory outside the size limit, and the sealing key not loading (it is tied to the machine ID) |
+| `SystemMaxUse=64M`, oldest entries removed first | A log flood filling the data partition |
+| Forward Secure Sealing (`Seal=yes`, systemd built with `gcrypt`): the sealing key on the device moves forward every 15 minutes and the old one is erased | Changing entries sealed before a compromise without `journalctl --verify` noticing |
+
+The read-only root has no machine ID, so systemd generates a random one at every boot. The journal directory and the sealing key depend on it, so `securepi-journal.service` creates one per device on the data partition, bind-mounts it on `/etc/machine-id` and restarts journald with it.
+
+The sealing key pair is created on the first boot that unlocks the data partition. The verification key is printed once, on the console only, and is never written to the journal: whoever holds it can forge seals, so it is kept off the device. To check the journal, on the device or on a copy of the journal files elsewhere:
+
+```bash
+journalctl --verify --verify-key=<verification key>
+```
+
+**Current gaps:**
+
+- Root on the device can still delete the journal, or the whole data partition. Sealing only shows that sealed entries were changed. Copying every entry off the device as it is written (remote logging, planned) is what makes deleting pointless.
+- `journalctl --verify` can report `Tag failed verification` for journal files that were open across a journald restart or a rotation, which the boot does on purpose to switch to the device's machine ID. Files written after a clean start verify. Treat a failure as a reason to look, not as proof of tampering.
+- Entries from the part of the boot before the data partition is unlocked are not sealed.
+- Services started before the unlock keep the random machine ID of that boot.
 
 ## Attacks tested on hardware
 
@@ -640,6 +668,13 @@ Attacked first with stock OpenSSH (Yocto defaults, port 22 open), then with `SEC
 | Open 8 connections in a row from one address | 4 accepted, the rest dropped and logged as `nft-drop-in DPT=22` | Per-address rate limit |
 | Look for failed logins in the logs | Before: nothing, sshd could not write to `/dev/log`. After: `Invalid user admin from <address>` | SELinux logging rule |
 
+### Logging
+
+| Attack | Result on hardware | Control |
+|---|---|---|
+| Log an SSH login attempt as `hacker` and a message with `logger`, then reboot | Before: both gone after the reboot, and before that only in a separate syslog file the journal did not see. After: both in the journal of the previous boot (`journalctl -b -1`) | Persistent journal, one log |
+| Change one character of a sealed entry in a copy of the journal file | `File corruption detected`, `FAIL`, while the untouched copy passes | Forward Secure Sealing |
+
 ### Penetration test of the whole device
 
 After the single controls above, the whole device was attacked the way an attacker would go about it: reconnaissance, the reachable service, the local network, a compromised service, then the binaries themselves.
@@ -682,6 +717,7 @@ After the single controls above, the whole device was attacked the way an attack
 | nftables deny-by-default firewall | Done |
 | Optional key-only SSH | Done |
 | Penetration test of the whole device | Done |
+| Persistent, sealed journal | Done |
 | mTLS telemetry and remote logging | Planned |
 
 ## Hardware and host
@@ -799,7 +835,7 @@ The image has no Wi-Fi and, unless enabled, no SSH, so connect to the serial con
 tpm-luks-provision    # seals the LUKS key to this boot; wipes the data partition
 ```
 
-Run it again after every full re-flash.
+Run it again after every full re-flash. The first boot that then unlocks the data partition prints the journal verification key on the console: store it off the device (section 14).
 
 ## Repository layout
 
@@ -810,7 +846,7 @@ yocto/layers/meta-securepi/   The SecurePi layer and distro
   recipes-bsp/                  TF-A armstub, U-Boot, FIT signing, signed boot.img and EEPROM, TPM overlay
   recipes-connectivity/         Optional SSH: hardened sshd configuration, authorized keys, firewall rule
   recipes-kernel/linux/         Kernel hardening fragment
-  recipes-core/                 Image, RAUC config, update bundle, slot switching, health check and update check, sysctl, busybox, banner
+  recipes-core/                 Image, RAUC config, update bundle, slot switching, health check and update check, persistent journal, sysctl, busybox, banner
   recipes-security/             OP-TEE, SELinux policy, measured boot, TPM-sealed LUKS, attestation, nftables firewall
 keys/                         Example public certificates; private keys are git-ignored
 ```
