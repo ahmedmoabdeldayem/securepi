@@ -149,6 +149,9 @@ IMAGE_INSTALL:append = " rauc securepi-update"
 # Deny-by-default firewall: no inbound connections, outbound only for named services
 IMAGE_INSTALL:append = " securepi-firewall"
 
+# The journal survives reboots on the encrypted data partition
+IMAGE_INSTALL:append = " securepi-journal"
+
 # glib only recommends the MIME database, a desktop tool nothing here uses
 BAD_RECOMMENDATIONS += "shared-mime-info"
 

@@ -1,0 +1,23 @@
+#!/bin/sh
+# Move the journal to the encrypted data partition, which is unlocked late in
+# the boot. journald keeps everything in /run/log/journal until then, and the
+# flush at the end copies the whole boot over.
+set -e
+
+DIR=/run/securedata/journal
+
+install -d -m 2755 -g systemd-journal "$DIR/device"
+
+# journald writes to /var/log/journal/<machine ID>, and the machine ID is
+# generated at every boot on the read-only root. Point the current ID at one
+# directory for all boots, so journalctl lists every boot and the size limit
+# covers all of them.
+for LINK in "$DIR"/*; do
+    [ -L "$LINK" ] && rm -f "$LINK"
+done
+ln -s device "$DIR/$(cat /etc/machine-id)"
+restorecon -R "$DIR"
+
+install -d /var/log/journal
+mount --bind "$DIR" /var/log/journal
+journalctl --flush

@@ -1,0 +1,16 @@
+[Unit]
+Description=Persistent journal on the encrypted data partition
+Requires=tpm-luks-unlock.service
+After=tpm-luks-unlock.service systemd-journald.service
+ConditionPathIsMountPoint=/run/securedata
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/securepi-journal-setup
+# Back to RAM before tpm-luks-unlock unmounts the data partition at shutdown
+ExecStop=/usr/bin/journalctl --relinquish-var
+ExecStop=/bin/umount /var/log/journal
+
+[Install]
+WantedBy=multi-user.target
