@@ -7,10 +7,9 @@ ConditionPathIsMountPoint=/run/securedata
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/libexec/securepi-journal-setup
+ExecStart=/usr/libexec/securepi-journal-setup start
 # Back to RAM before tpm-luks-unlock unmounts the data partition at shutdown
-ExecStop=/usr/bin/journalctl --relinquish-var
-ExecStop=/bin/umount /var/log/journal
+ExecStop=/usr/libexec/securepi-journal-setup stop
 
 [Install]
 WantedBy=multi-user.target

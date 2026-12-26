@@ -1,23 +1,50 @@
 #!/bin/sh
+# securepi-journal-setup start|stop
+#
 # Move the journal to the encrypted data partition, which is unlocked late in
 # the boot. journald keeps everything in /run/log/journal until then, and the
-# flush at the end copies the whole boot over.
+# flush at the end copies the whole boot over. At shutdown the journal goes
+# back to RAM before the partition is unmounted.
 set -e
 
 DIR=/run/securedata/journal
+# /var/log is a symlink into /var/volatile, and mount may not follow
+# symlinks (SELinux), so it gets the real path
+TARGET=$(readlink -f /var/log)/journal
 
-install -d -m 2755 -g systemd-journal "$DIR/device"
+if [ "${1:-start}" = stop ]; then
+    journalctl --relinquish-var
+    umount "$TARGET"
+    exit 0
+fi
+
+ID=$(cat /etc/machine-id)
+install -d "$DIR"
 
 # journald writes to /var/log/journal/<machine ID>, and the machine ID is
-# generated at every boot on the read-only root. Point the current ID at one
-# directory for all boots, so journalctl lists every boot and the size limit
-# covers all of them.
-for LINK in "$DIR"/*; do
-    [ -L "$LINK" ] && rm -f "$LINK"
+# generated at every boot on the read-only root. journald does not follow a
+# symlink there, so the directory of the previous boots is renamed to the
+# current ID instead: one directory holds every boot, journalctl lists them
+# all and the size limit covers all of them.
+for OLD in "$DIR"/*; do
+    if [ -L "$OLD" ]; then
+        rm -f "$OLD"
+    elif [ -d "$OLD" ] && [ "${OLD##*/}" != "$ID" ]; then
+        if [ -d "$DIR/$ID" ]; then
+            for F in "$OLD"/*; do
+                if [ -e "$F" ]; then
+                    mv "$F" "$DIR/$ID/"
+                fi
+            done
+            rmdir "$OLD"
+        else
+            mv "$OLD" "$DIR/$ID"
+        fi
+    fi
 done
-ln -s device "$DIR/$(cat /etc/machine-id)"
+install -d -m 2755 -g systemd-journal "$DIR/$ID"
 restorecon -R "$DIR"
 
-install -d /var/log/journal
-mount --bind "$DIR" /var/log/journal
+install -d "$TARGET"
+mount --bind "$DIR" "$TARGET"
 journalctl --flush
