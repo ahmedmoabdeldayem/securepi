@@ -5,6 +5,9 @@ FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
 # sealing support")
 PACKAGECONFIG:append = " gcrypt"
 
+# gcrypt also turns on DNSSEC validation in the resolver: off, see the file
+SRC_URI:append = " file://resolved-dnssec.conf"
+
 # Drop-in to make systemd-rfkill start after var-volatile-lib.service (from
 # volatile-binds) has made /var/lib writable. Without this, rfkill races the
 # bind mount at boot and fails to create /var/lib/systemd/rfkill/.
@@ -26,10 +29,15 @@ do_install:append() {
     install -m 0644 ${WORKDIR}/10-securepi-watchdog.conf \
         ${D}${sysconfdir}/systemd/system.conf.d/10-securepi-watchdog.conf
 
+    install -d ${D}${nonarch_libdir}/systemd/resolved.conf.d
+    install -m 0644 ${WORKDIR}/resolved-dnssec.conf \
+        ${D}${nonarch_libdir}/systemd/resolved.conf.d/securepi-dnssec.conf
+
     install -d ${D}${nonarch_libdir}/systemd/network/80-wired.network.d
     install -m 0644 ${WORKDIR}/80-wired-securepi.conf \
         ${D}${nonarch_libdir}/systemd/network/80-wired.network.d/securepi.conf
 }
 
 FILES:${PN}:append = " ${sysconfdir}/systemd/system.conf.d/10-securepi-watchdog.conf \
-                       ${nonarch_libdir}/systemd/network/80-wired.network.d"
+                       ${nonarch_libdir}/systemd/network/80-wired.network.d \
+                       ${nonarch_libdir}/systemd/resolved.conf.d"
