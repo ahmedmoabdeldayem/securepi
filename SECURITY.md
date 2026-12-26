@@ -2,9 +2,9 @@
 
 SecurePi is a reference implementation of a hardened Linux stack for the
 Raspberry Pi 5 (secure boot, dm-verity, LUKS with a TPM-sealed key, SELinux,
-kernel hardening, OP-TEE, remote attestation, signed A/B updates, a
-deny-by-default firewall, optional key-only SSH, a persistent sealed journal). It is not a finished product.
-Read the notes below before you build anything you rely on.
+kernel hardening, OP-TEE, remote attestation, signed A/B updates, a deny-by-
+default firewall, optional key-only SSH, a persistent sealed journal). It is not
+a finished product. Read the notes below before you build anything you rely on.
 
 ## Reporting a vulnerability
 
