@@ -80,9 +80,13 @@ journalctl --flush
 # cannot be changed without journalctl --verify noticing. The verification
 # key is shown once on the console only: whoever holds it could forge seals,
 # so it must be kept off the device.
+# A failure here leaves the journal persistent but unsealed, and is logged.
 if [ ! -e "$DIR/$ID/fss" ]; then
-    KEY=$(journalctl --setup-keys --interval=15min 2>/dev/null)
-    journalctl --rotate
-    printf '\n*** Journal verification key for this device, store it off the device:\n*** %s\n\n' \
-        "$KEY" > /dev/console
+    if KEY=$(journalctl --setup-keys --interval=15min 2>/dev/null) && [ -n "$KEY" ]; then
+        journalctl --rotate
+        printf '\n*** Journal verification key for this device, store it off the device:\n*** %s\n\n' \
+            "$KEY" > /dev/console
+    else
+        echo "Journal sealing not set up: journalctl --setup-keys failed" >&2
+    fi
 fi

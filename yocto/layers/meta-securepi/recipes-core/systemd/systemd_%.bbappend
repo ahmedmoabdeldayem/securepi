@@ -1,5 +1,10 @@
 FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
 
+# Forward Secure Sealing of the journal needs libgcrypt, which the recipe
+# leaves out by default (journalctl: "Compiled without forward-secure
+# sealing support")
+PACKAGECONFIG:append = " gcrypt"
+
 # Drop-in to make systemd-rfkill start after var-volatile-lib.service (from
 # volatile-binds) has made /var/lib writable. Without this, rfkill races the
 # bind mount at boot and fails to create /var/lib/systemd/rfkill/.
