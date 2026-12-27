@@ -1,0 +1,17 @@
+# OpenSSL configuration for programs that use the device's TPM key: the
+# default provider for everything else, and the tpm2 provider, which keeps
+# the private key inside the TPM. Selected with OPENSSL_CONF.
+openssl_conf = openssl_init
+
+[openssl_init]
+providers = provider_sect
+
+[provider_sect]
+default = default_sect
+tpm2 = tpm2_sect
+
+[default_sect]
+activate = 1
+
+[tpm2_sect]
+activate = 1

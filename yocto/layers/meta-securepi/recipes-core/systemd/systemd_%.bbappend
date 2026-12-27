@@ -5,6 +5,9 @@ FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
 # sealing support")
 PACKAGECONFIG:append = " gcrypt"
 
+# systemd-journal-upload (curl) for the optional log upload
+PACKAGECONFIG:append = "${@' journal-upload' if d.getVar('SECUREPI_LOG_UPLOAD') == '1' else ''}"
+
 # gcrypt also turns on DNSSEC validation in the resolver: off, see the file
 SRC_URI:append = " file://resolved-dnssec.conf"
 
