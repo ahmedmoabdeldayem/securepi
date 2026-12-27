@@ -83,7 +83,6 @@ case "${1:-}" in
         tpm2_load -Q -C "$SRK" -u key.pub -r key.priv -c key.ctx
         tpm2_certify -Q -c key.ctx -C "$AK" -g sha256 \
             -o certify.attest -s certify.sig -f plain
-        tpm2_flushcontext key.ctx
         key_file key.pem
         SERIAL=$(tr -d '\0' < /proc/device-tree/serial-number 2>/dev/null || true)
         printf '%s\n' "[req]" "prompt = no" "distinguished_name = dn" \
