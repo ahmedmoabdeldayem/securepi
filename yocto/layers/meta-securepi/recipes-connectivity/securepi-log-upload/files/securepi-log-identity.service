@@ -1,0 +1,13 @@
+[Unit]
+Description=Log upload identity from the TPM
+# The key file is only usable with this TPM, after its boot-time reset
+After=tpm-reset.service
+Before=systemd-journal-upload.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/securepi-log-identity start
+
+[Install]
+WantedBy=multi-user.target

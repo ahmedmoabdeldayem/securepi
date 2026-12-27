@@ -1,0 +1,4 @@
+# The journal upload reaches the log server (systemd-journal-remote, port
+# 19532) and nothing else
+add set inet securepi log_uploaders { typeof socket cgroupv2 level 2; }
+add rule inet securepi output_extra socket cgroupv2 level 2 @log_uploaders tcp dport 19532 accept

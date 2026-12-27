@@ -1,0 +1,113 @@
+#!/bin/sh
+# The device's identity for the log upload: an ECDSA P-256 key created inside
+# the TPM, never exportable, and the certificate the logging CA issued for it.
+# Both live in TPM NV memory, so they survive a re-flash and a re-provisioned
+# data partition. Only a TPM clear removes them.
+#
+#   securepi-log-identity request <nonce-hex> <dir>
+#       Create the key if there is none, certify it with the attestation key
+#       (TPM2_Certify over the nonce) and write a certificate request.
+#       <dir> gets key.pub, certify.attest, certify.sig and request.csr for
+#       the enrollment, which checks them before the CA signs.
+#   securepi-log-identity install-cert <cert.pem>
+#       Store the certificate the CA issued.
+#   securepi-log-identity start
+#       At boot: put the key file and the certificate into /run/securepi-log
+#       for systemd-journal-upload.
+set -e
+
+SRK=0x81000001
+AK=0x81010002
+NV_PUB=0x01500030
+NV_PRIV=0x01500031
+NV_CERT=0x01500032
+RUN=/run/securepi-log
+
+export TPM2TOOLS_TCTI=device:/dev/tpmrm0
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+cd "$WORK"
+
+have_nv() {
+    tpm2_nvreadpublic "$1" >/dev/null 2>&1
+}
+
+nv_read() {
+    tpm2_nvread -Q -C o -o "$2" "$1"
+}
+
+# (Re)define an NV index with the size of the file and write the file
+nv_store() {
+    if have_nv "$1"; then
+        tpm2_nvundefine -Q -C o "$1"
+    fi
+    tpm2_nvdefine -Q -C o -s "$(wc -c < "$2")" -a "ownerread|ownerwrite|authread|authwrite" "$1"
+    tpm2_nvwrite -Q -C o -i "$2" "$1"
+}
+
+# The storage root key every TPM key of the device is created under. A
+# persistent one keeps a transient slot free: this TPM has only three.
+ensure_srk() {
+    if ! tpm2_readpublic -Q -c "$SRK" >/dev/null 2>&1; then
+        tpm2_createprimary -Q -C o -G ecc256:aes128cfb -c srk.ctx
+        tpm2_evictcontrol -Q -C o -c srk.ctx "$SRK"
+    fi
+}
+
+# The key file OpenSSL loads through the tpm2 provider: the public part and
+# the private part encrypted by the TPM, usable only with this TPM
+key_file() {
+    nv_read "$NV_PUB" key.pub
+    nv_read "$NV_PRIV" key.priv
+    tpm2_encodeobject -Q -C "$SRK" -u key.pub -r key.priv -o "$1"
+}
+
+case "${1:-}" in
+    request)
+        NONCE=$2
+        OUT=$3
+        [ -n "$NONCE" ] && [ -d "$OUT" ] || { echo "usage: $0 request <nonce-hex> <dir>" >&2; exit 2; }
+        ensure_srk
+        if ! have_nv "$NV_PUB" || ! have_nv "$NV_PRIV"; then
+            # fixedtpm and fixedparent: the TPM never lets the private key out
+            tpm2_create -Q -C "$SRK" -G ecc256:ecdsa-sha256 \
+                -a "fixedtpm|fixedparent|sensitivedataorigin|userwithauth|sign" \
+                -u key.pub -r key.priv
+            nv_store "$NV_PUB" key.pub
+            nv_store "$NV_PRIV" key.priv
+        fi
+        nv_read "$NV_PUB" key.pub
+        nv_read "$NV_PRIV" key.priv
+        tpm2_load -Q -C "$SRK" -u key.pub -r key.priv -c key.ctx
+        tpm2_certify -Q -c key.ctx -C "$AK" -g sha256 -q "$NONCE" \
+            -o certify.attest -s certify.sig -f plain
+        tpm2_flushcontext key.ctx
+        key_file key.pem
+        SERIAL=$(tr -d '\0' < /proc/device-tree/serial-number 2>/dev/null || true)
+        OPENSSL_CONF=/etc/ssl/openssl-tpm2.cnf openssl req -new -key key.pem \
+            -subj "/O=SecurePi/CN=$(hostname)${SERIAL:+-$SERIAL}" -out request.csr
+        cp key.pub certify.attest certify.sig request.csr "$OUT"/
+        ;;
+    install-cert)
+        [ -f "${2:-}" ] || { echo "usage: $0 install-cert <cert.pem>" >&2; exit 2; }
+        openssl x509 -in "$2" -noout
+        nv_store "$NV_CERT" "$2"
+        ;;
+    start)
+        # Not enrolled yet: no error, systemd-journal-upload just does not
+        # start until the certificate is in place
+        if ! have_nv "$NV_CERT"; then
+            echo "No logging certificate in the TPM yet: enroll the device first"
+            exit 0
+        fi
+        install -d -m 0750 -g systemd-journal-upload "$RUN"
+        key_file "$RUN/key.pem"
+        nv_read "$NV_CERT" "$RUN/cert.pem"
+        chgrp systemd-journal-upload "$RUN/key.pem" "$RUN/cert.pem"
+        chmod 0640 "$RUN/key.pem" "$RUN/cert.pem"
+        ;;
+    *)
+        echo "usage: $0 request <nonce-hex> <dir> | install-cert <cert.pem> | start" >&2
+        exit 2
+        ;;
+esac
