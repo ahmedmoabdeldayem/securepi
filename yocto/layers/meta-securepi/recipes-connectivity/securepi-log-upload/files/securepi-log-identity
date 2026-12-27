@@ -57,11 +57,13 @@ ensure_srk() {
 }
 
 # The key file OpenSSL loads through the tpm2 provider: the public part and
-# the private part encrypted by the TPM, usable only with this TPM
+# the private part encrypted by the TPM, usable only with this TPM. The key
+# has no password, which the file must say (emptyAuth TRUE) or OpenSSL asks
+# for one. tpm2-tools 5.7 writes TRUE only with -p, the reverse of its help.
 key_file() {
     nv_read "$NV_PUB" key.pub
     nv_read "$NV_PRIV" key.priv
-    tpm2_encodeobject -Q -C "$SRK" -u key.pub -r key.priv -o "$1"
+    tpm2_encodeobject -Q -p -C "$SRK" -u key.pub -r key.priv -o "$1"
 }
 
 case "${1:-}" in
@@ -89,8 +91,9 @@ case "${1:-}" in
             "attributes = attrs" "[dn]" "O = SecurePi" \
             "CN = $(hostname)${SERIAL:+-$SERIAL}" "[attrs]" \
             "challengePassword = $NONCE" > req.cnf
-        OPENSSL_CONF=/etc/ssl/openssl-tpm2.cnf openssl req -new -key key.pem \
-            -config req.cnf -out request.csr
+        # -config replaces OPENSSL_CONF, so the providers are named here
+        TPM2OPENSSL_TCTI=device:/dev/tpmrm0 openssl req -new -provider tpm2 \
+            -provider default -key key.pem -config req.cnf -out request.csr
         cp key.pub certify.attest certify.sig request.csr "$OUT"/
         ;;
     install-cert)
