@@ -60,6 +60,23 @@ install -d "$TARGET"
 restorecon "$TARGET"
 mount --bind "$DIR" "$TARGET"
 
+# Name for a journal file moved in by hand, in the pattern journald gives
+# archived files (<prefix>@<realtime usec>-<random>.journal~): journald only
+# vacuums files whose name it can parse, and others would stay forever and
+# push the newest entries out of the size limit
+archive_name() {
+    printf '%s@%016x-%s.journal~' "$1" "$(( $2 * 1000000 ))" \
+        "$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+}
+
+# Files moved in with an unparsable name by an earlier release
+for F in "$DIR/$ID"/*@boot-*.journal~; do
+    if [ -e "$F" ]; then
+        NAME=${F##*/}
+        mv "$F" "$DIR/$ID/$(archive_name "${NAME%%@*}" "$(stat -c %Y "$F")")"
+    fi
+done
+
 # journald reads the machine ID when it starts: restart it with the stable
 # one. What it logged before the restart stays readable: the RAM journal of
 # this boot moves into the device's directory as archived files.
@@ -69,7 +86,7 @@ if [ "$BOOT_ID" != "$ID" ]; then
     for F in /run/log/journal/"$BOOT_ID"/*.journal; do
         if [ -e "$F" ]; then
             NAME=${F##*/}
-            mv "$F" "$DIR/$ID/${NAME%.journal}@boot-$BOOT_ID.journal~"
+            mv "$F" "$DIR/$ID/$(archive_name "${NAME%.journal}" "$(stat -c %Y "$F")")"
         fi
     done
 fi
