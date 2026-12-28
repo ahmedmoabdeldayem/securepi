@@ -39,7 +39,8 @@ No single control is trusted on its own. Secure boot assumes someone will try to
 | Network | nftables deny by default, in and out, egress and name lookups tied to services, no DNS from router advertisements, random IPv6 addresses | Remote access, a compromised service reaching the network, phoning home or tunnelling data through DNS, forged DNS servers on the LAN | Done |
 | Remote access | Optional SSH, off by default: keys only, one user, no forwarding, host key on the encrypted partition, LAN only and rate limited | Password guessing, stolen or changing host keys, tunnels through the device | Done |
 | Logging | One persistent journal on the encrypted partition, size limit, Forward Secure Sealing | Traces lost on reboot, logs read from a removed SD card, silent changes to sealed entries | Done |
-| Telemetry | mTLS and TLS remote syslog | Reading or forging device logs | Planned |
+| Remote logging | Optional upload of the journal over mutual TLS, client key created inside the TPM and certified by the attestation key | Logs read or forged on the network, evidence deleted on the device | Done |
+| Telemetry | Health and security metrics over mTLS | A device reporting false health, unnoticed failures | Planned |
 
 ## 1. Secure boot chain
 
@@ -549,10 +550,51 @@ journalctl --verify --verify-key=<verification key>
 
 **Current gaps:**
 
-- Root on the device can still delete the journal, or the whole data partition. Sealing only shows that sealed entries were changed. Copying every entry off the device as it is written (remote logging, planned) is what makes deleting pointless.
+- Root on the device can still delete the journal, or the whole data partition. Sealing only shows that sealed entries were changed. Copying every entry off the device as it is written (remote logging, section 15) is what makes deleting pointless.
 - `journalctl --verify` can report `Tag failed verification` for journal files that were open across a journald restart or a rotation, which the boot does on purpose to switch to the device's machine ID. Files written after a clean start verify. Treat a failure as a reason to look, not as proof of tampering.
 - Entries from the part of the boot before the data partition is unlocked are not sealed.
 - Services started before the unlock keep the random machine ID of that boot.
+
+## 15. Remote logging (optional)
+
+With `SECUREPI_LOG_UPLOAD = "1"` the device sends every journal entry to a log server as it is written (`systemd-journal-upload` to `systemd-journal-remote`), over TLS 1.3 with a client certificate. Root on the device can still delete the local journal, but by then the entries are on the server.
+
+### The device's logging key
+
+The client key is an ECDSA P-256 key created inside the TPM (`fixedTPM`, `fixedParent`, `sensitiveDataOrigin`, signing only). It never exists outside the TPM: OpenSSL signs the TLS handshake through the `tpm2` provider (tpm2-openssl 1.3.0, which keeps TPM keys non-exportable and leaves hashing to the default provider; the 1.1.1 in meta-tpm runs this TPM, which has three transient object slots, out of memory during a handshake).
+
+| What | Where |
+|---|---|
+| Storage root key the logging key is created under | Persistent handle `0x81000001` |
+| Public part, TPM-encrypted private part, certificate | TPM NV indices `0x01500030` to `0x01500032` |
+| Key file and certificate for the upload | Written to `/run/securepi-log` at boot (`securepi-log-identity start`); the key file is useless without this TPM |
+| Upload position | `/run/securedata/log-upload` (data partition), so an upload interrupted by a reboot or an outage resumes where it stopped |
+
+Because everything lives in the TPM, the device is enrolled once. A re-flash or a re-provisioned data partition keeps the identity; only a TPM clear removes it.
+
+### Enrollment
+
+The logging CA signs a device certificate only for a key that provably lives in the device's TPM:
+
+1. On the device, `securepi-log-identity request <nonce> <dir>` creates the key if there is none and has the TPM certify it with the pinned attestation key (`TPM2_Certify`, see section 4). It writes a certificate request that carries the enrollment's nonce as its challenge password and is signed with the TPM key.
+2. Off the device, the enrollment checks the attestation key's signature over the certification, that the certified name is the name of this key, that the key's attributes make it non-exportable and TPM-generated, that the request carries the same public key and the fresh nonce, and only then signs the request with the logging CA.
+3. `securepi-log-identity install-cert <cert>` stores the certificate in the TPM, and the upload starts.
+
+A device that is not enrolled boots normally: `securepi-log-identity` reports that there is no certificate and `systemd-journal-upload` does not start.
+
+### Upload service and firewall
+
+`systemd-journal-upload` runs as its own user with the stock sandbox, plus access to the TPM device and nothing else from `/dev` (`DevicePolicy=closed`, `DeviceAllow=/dev/tpmrm0`). It is the only process allowed to reach the log server port (TCP 19532, cgroup set `log_uploaders`). When the server cannot be reached it retries about once a minute and keeps its position.
+
+### Log server
+
+The server needs a TLS terminator that requires client certificates from the logging CA. `systemd-journal-remote` as built by some distributions cannot check client certificates (`--trust=` is "not available") and accepts any client, so the reference setup puts nginx in front of it (`ssl_verify_client on`, TLS 1.3, only `POST /upload`) and lets `systemd-journal-remote` listen on localhost only. nginx logs the certificate subject of every upload.
+
+**Current gaps:**
+
+- The local journal is the only buffer. If the server stays unreachable longer than the journal's size limit lasts (64 MB on a data partition of about 220 MB), the oldest entries that were not uploaded yet are lost on both sides. An alert when uploads stop is planned with the monitoring work.
+- Behind the TLS terminator all devices arrive from one address, so the server keeps one journal file for them; the certificate subject is in the terminator's log.
+- The device trusts the server certificate's chain to the logging CA, not a pinned server key.
 
 ## Attacks tested on hardware
 
@@ -677,6 +719,19 @@ Attacked first with stock OpenSSH (Yocto defaults, port 22 open), then with `SEC
 | Log an SSH login attempt as `hacker` and a message with `logger`, then reboot | Before: both gone after the reboot, and before that only in a separate syslog file the journal did not see. After: both in the journal of the previous boot (`journalctl -b -1`) | Persistent journal, one log |
 | Change one character of a sealed entry in a copy of the journal file | `File corruption detected`, `FAIL`, while the untouched copy passes | Forward Secure Sealing |
 
+### Remote logging
+
+Attacked first with plain syslog over UDP, then with the upload over mutual TLS.
+
+| Attack | Result on hardware | Control |
+|---|---|---|
+| Capture the traffic between device and log server | Before: `token=MY-SECRET-123` readable in `tcpdump`. After: only TLS records, the secret not in the capture, while the entries arrive on the server | TLS 1.3 |
+| Upload a forged entry in the device's name without a client certificate | Before: stored like a real line. After: `400 No required SSL certificate was sent`, nothing stored | Client certificate required |
+| Upload with a self-made certificate carrying the device's name | `400 The SSL certificate error` (`self-signed certificate`), nothing stored | Certificate must chain to the logging CA |
+| Upload without a certificate to `systemd-journal-remote` directly, configured with `TrustedCertificateFile=` | Accepted (`HTTP 202`, "Certificate checking disabled") | None: why the TLS terminator is required |
+| As root on the device, delete the journal file that holds an intruder's trace | Gone on the device, kept on the server, together with the `sudo` command that deleted it | Upload as entries are written |
+| Use the logging key file with OpenSSL but without the TPM | `Could not find private key`: the file holds only a blob the TPM has to load | Key created inside the TPM |
+
 ### Penetration test of the whole device
 
 After the single controls above, the whole device was attacked the way an attacker would go about it: reconnaissance, the reachable service, the local network, a compromised service, then the binaries themselves.
@@ -720,7 +775,8 @@ After the single controls above, the whole device was attacked the way an attack
 | Optional key-only SSH | Done |
 | Penetration test of the whole device | Done |
 | Persistent, sealed journal | Done |
-| mTLS telemetry and remote logging | Planned |
+| Remote logging over mutual TLS with a TPM-held key | Done |
+| mTLS telemetry and monitoring | Planned |
 
 ## Hardware and host
 
@@ -821,6 +877,20 @@ kas build kas.yml:ssh.yml
 
 The host key is created once the data partition is unlocked, so on a freshly flashed device SSH answers after `tpm-luks-provision` (see First boot). Then connect from the local network with `ssh securepi@<device address>`.
 
+### Optional remote logging
+
+Off by default. It needs a log server with a TLS terminator that requires client certificates (section 15), a logging CA, and the TPM attestation key from section 4. Add to the kas overlay:
+
+```yaml
+local_conf_header:
+  log-upload: |
+    SECUREPI_LOG_UPLOAD = "1"
+    SECUREPI_LOG_UPLOAD_URL = "https://logs.example.org:19532"
+    SECUREPI_LOG_UPLOAD_CA = "/home/user/logging-ca.crt"
+```
+
+Then enroll each device once (section 15): run `securepi-log-identity request <nonce> <dir>` as root, check the certification against the pinned attestation key, sign the request with the logging CA and store the certificate with `securepi-log-identity install-cert`.
+
 ### Flash
 
 ```bash
@@ -846,7 +916,7 @@ kas.yml                       Upstream layers and branches used by the build
 yocto/layers/meta-securepi/   The SecurePi layer and distro
   conf/distro/securepi.conf     Distro policy: secure boot, dm-verity, SELinux, TPM, hardening flags
   recipes-bsp/                  TF-A armstub, U-Boot, FIT signing, signed boot.img and EEPROM, TPM overlay
-  recipes-connectivity/         Optional SSH: hardened sshd configuration, authorized keys, firewall rule
+  recipes-connectivity/         Optional SSH (hardened sshd, authorized keys, firewall rule) and log upload (TPM-held identity, upload service)
   recipes-kernel/linux/         Kernel hardening fragment
   recipes-core/                 Image, RAUC config, update bundle, slot switching, health check and update check, persistent journal, sysctl, busybox, banner
   recipes-security/             OP-TEE, SELinux policy, measured boot, TPM-sealed LUKS, attestation, nftables firewall
