@@ -42,7 +42,7 @@ No single control is trusted on its own. Secure boot assumes someone will try to
 | Remote logging | Optional upload of the journal over mutual TLS, client key created inside the TPM and certified by the attestation key | Logs read or forged on the network, evidence deleted on the device | Done |
 | Security alerts | Optional push every 5 minutes of failed SSH logins, SELinux denials, failed services and updates, a full or missing data partition; hourly heartbeat to a dead man's switch; own user and SELinux domain, HTTPS with a verified certificate | Attacks and faults nobody notices, a device or alert service that went silent | Done |
 | Incident response | `securepi-ir`: cut the running device off the network except for one SSH address, save its state in an archive signed by the TPM | An intruder reaching further or sending data out, evidence lost in a reboot or changed later | Done |
-| Telemetry | Health and security metrics over mTLS, heartbeats signed with the TPM | A device reporting false health, forged heartbeats | Planned |
+| Telemetry | Optional health report every 10 minutes over mutual TLS, signed by the TPM together with PCR 8 and a nonce of the receiver | Forged, replayed or altered health reports, a device running unexpected software, a silent device | Done |
 
 ## 1. Secure boot chain
 
@@ -501,7 +501,7 @@ Other layers add rules through `/etc/nftables.d/*.nft`: a set of their own, rule
 - Changing the ruleset needs `CAP_NET_ADMIN`, which unconfined root on the serial console still has, so root can run `nft flush ruleset`.
 - Root can move a shell into an allowed service's cgroup and use its permission. DNS then only reaches nameservers on the local network, but NTP and update traffic still go to any address. Root can also tunnel data through the resolver's D-Bus interface.
 - Closing both is the same work as the console password and `sudo` defaults in [SECURITY.md](SECURITY.md): confine or lock down the interactive shell.
-- An allowed service can still encode data in its own DNS queries, and the router forwards them. Limiting that needs query monitoring and the authenticated telemetry planned next.
+- An allowed service can still encode data in its own DNS queries, and the router forwards them. Limiting that needs query monitoring.
 - DHCPv4 is not authenticated either: a rogue DHCP server that answers before the real one can still set the DNS server. TLS certificate checks, the SSH host key and signed update bundles are not affected by forged DNS answers, only availability is.
 - Log lines are rate limited for the whole ruleset (10 per minute), so during a port scan most drops are not logged.
 
@@ -561,28 +561,28 @@ journalctl --verify --verify-key=<verification key>
 
 With `SECUREPI_LOG_UPLOAD = "1"` the device sends every journal entry to a log server as it is written (`systemd-journal-upload` to `systemd-journal-remote`), over TLS 1.3 with a client certificate. Root on the device can still delete the local journal, but by then the entries are on the server.
 
-### The device's logging key
+### The device's TLS key
 
-The client key is an ECDSA P-256 key created inside the TPM (`fixedTPM`, `fixedParent`, `sensitiveDataOrigin`, signing only). It never exists outside the TPM: OpenSSL signs the TLS handshake through the `tpm2` provider (tpm2-openssl 1.3.0, which keeps TPM keys non-exportable and leaves hashing to the default provider; the 1.1.1 in meta-tpm runs this TPM, which has three transient object slots, out of memory during a handshake).
+The client key belongs to `securepi-tls-identity`, which the health reports (section 18) use as well. It is an ECDSA P-256 key created inside the TPM (`fixedTPM`, `fixedParent`, `sensitiveDataOrigin`, signing only). It never exists outside the TPM: OpenSSL signs the TLS handshake through the `tpm2` provider (tpm2-openssl 1.3.0, which keeps TPM keys non-exportable and leaves hashing to the default provider; the 1.1.1 in meta-tpm runs this TPM, which has three transient object slots, out of memory during a handshake).
 
 | What | Where |
 |---|---|
-| Storage root key the logging key is created under | Persistent handle `0x81000001` |
+| Storage root key the TLS key is created under | Persistent handle `0x81000001` |
 | Public part, TPM-encrypted private part, certificate | TPM NV indices `0x01500030` to `0x01500032` |
-| Key file and certificate for the upload | Written to `/run/securepi-log` at boot (`securepi-log-identity start`); the key file is useless without this TPM |
+| Key file and certificate for the services | Written to `/run/securepi-tls` at boot (`securepi-tls-identity start`), readable by the group `securepi-tls`; the key file is useless without this TPM |
 | Upload position | `/run/securedata/log-upload` (data partition), so an upload interrupted by a reboot or an outage resumes where it stopped |
 
 Because everything lives in the TPM, the device is enrolled once. A re-flash or a re-provisioned data partition keeps the identity; only a TPM clear removes it.
 
 ### Enrollment
 
-The logging CA signs a device certificate only for a key that provably lives in the device's TPM:
+The device CA signs a device certificate only for a key that provably lives in the device's TPM:
 
-1. On the device, `securepi-log-identity request <nonce> <dir>` creates the key if there is none and has the TPM certify it with the pinned attestation key (`TPM2_Certify`, see section 4). It writes a certificate request that carries the enrollment's nonce as its challenge password and is signed with the TPM key.
-2. Off the device, the enrollment checks the attestation key's signature over the certification, that the certified name is the name of this key, that the key's attributes make it non-exportable and TPM-generated, that the request carries the same public key and the fresh nonce, and only then signs the request with the logging CA.
-3. `securepi-log-identity install-cert <cert>` stores the certificate in the TPM, and the upload starts.
+1. On the device, `securepi-tls-identity request <nonce> <dir>` creates the key if there is none and has the TPM certify it with the pinned attestation key (`TPM2_Certify`, see section 4). It writes a certificate request that carries the enrollment's nonce as its challenge password and is signed with the TPM key.
+2. Off the device, the enrollment checks the attestation key's signature over the certification, that the certified name is the name of this key, that the key's attributes make it non-exportable and TPM-generated, that the request carries the same public key and the fresh nonce, and only then signs the request with the device CA.
+3. `securepi-tls-identity install-cert <cert>` stores the certificate in the TPM. After a restart of `securepi-tls-identity.service` the services that need it can start.
 
-A device that is not enrolled boots normally: `securepi-log-identity` reports that there is no certificate and `systemd-journal-upload` does not start.
+A device that is not enrolled boots normally: `securepi-tls-identity` reports that there is no certificate and the services that need it do not start.
 
 ### Upload service and firewall
 
@@ -590,13 +590,13 @@ A device that is not enrolled boots normally: `securepi-log-identity` reports th
 
 ### Log server
 
-The server needs a TLS terminator that requires client certificates from the logging CA. `systemd-journal-remote` as built by some distributions cannot check client certificates (`--trust=` is "not available") and accepts any client, so the reference setup puts nginx in front of it (`ssl_verify_client on`, TLS 1.3, only `POST /upload`) and lets `systemd-journal-remote` listen on localhost only. nginx logs the certificate subject of every upload.
+The server needs a TLS terminator that requires client certificates from the device CA. `systemd-journal-remote` as built by some distributions cannot check client certificates (`--trust=` is "not available") and accepts any client, so the reference setup puts nginx in front of it (`ssl_verify_client on`, TLS 1.3, only `POST /upload`) and lets `systemd-journal-remote` listen on localhost only. nginx logs the certificate subject of every upload.
 
 **Current gaps:**
 
-- The local journal is the only buffer. If the server stays unreachable longer than the journal's size limit lasts (64 MB on a data partition of about 220 MB), the oldest entries that were not uploaded yet are lost on both sides. An alert when uploads stop is planned with the monitoring work.
+- The local journal is the only buffer. If the server stays unreachable longer than the journal's size limit lasts (64 MB on a data partition of about 220 MB), the oldest entries that were not uploaded yet are lost on both sides. Nothing raises an alert when uploads stop.
 - Behind the TLS terminator all devices arrive from one address, so the server keeps one journal file for them; the certificate subject is in the terminator's log.
-- The device trusts the server certificate's chain to the logging CA, not a pinned server key.
+- The device trusts the server certificate's chain to the configured CA, not a pinned server key.
 
 ## 16. Security alerts (optional)
 
@@ -644,7 +644,7 @@ The heartbeat comes from the alert check itself, not from a separate service, so
 
 - Root on the device can stop the alert service or delete the journal before the next run. Alerts make an attack visible while it starts (failed logins, denials), not after an attacker has root.
 - Without `SECUREPI_HEARTBEAT_URL` a device that is switched off, crashed or cut off from the network sends nothing, and the absence of alerts looks the same as a quiet day.
-- The heartbeat carries no proof of where it comes from. Root on the device can read the URL, stop the alert check and send the heartbeats itself. Heartbeats signed with the TPM are planned with the telemetry work.
+- The heartbeat carries no proof of where it comes from. Root on the device can read the URL, stop the alert check and send the heartbeats itself. The signed health reports (section 18) close this for a device that has a receiver.
 - The alert text passes through the alert server (ntfy.sh in the example). It holds counts, unit names, user names and IP addresses, no secrets.
 - A service that is missing a policy rule causes the same denial on every run. It is reported once an hour until the rule is fixed.
 
@@ -703,6 +703,64 @@ The address must have an SSH session open at that moment. A mistyped one is refu
 - SSH during isolation is IPv4 only.
 - Renewing the DHCP lease during isolation is allowed by the rules but was not tested on hardware. An isolation that outlasts the lease could lose SSH if it fails, the serial console keeps working.
 - Reloading the firewall service flushes all tables and ends the isolation as well.
+
+## 18. Signed health reports (optional)
+
+The heartbeat in section 16 only shows that someone who knows a URL is still calling it. With `SECUREPI_TELEMETRY = "1"` the device sends a health report every 10 minutes that a receiver can verify: which device sent it, what that device booted, and that the report is new and unchanged.
+
+### How a report works
+
+1. `securepi-telemetry` asks the receiver for a nonce (`GET /nonce`): a random number, valid once, for 60 seconds, for this device.
+2. It collects the values: version, boot ID, uptime, SELinux mode, firewall unit, failed units, fill level of the data partition, free memory and temperature. A value that cannot be read is sent as `unknown`, never as a good one.
+3. The TPM attestation key (section 4) signs PCR 8 and a SHA-256 over the nonce and the report.
+4. It sends the report and the quote (`POST /report`).
+
+Both requests use TLS 1.3 with client certificates. The client key is the TPM key of section 15, so the device is enrolled once for both features.
+
+### Receiver
+
+`tools/telemetry-server.py` is a reference receiver in one file (Python 3.10 and `tpm2-tools`). The common name of the client certificate selects the device:
+
+```
+devices/<common name>/ak.pem      attestation key, stored at enrollment
+devices/<common name>/pcr8.txt    accepted PCR 8 values, one per line
+```
+
+```bash
+ALERT_URL="https://ntfy.sh/<topic>" tools/telemetry-server.py \
+    --cert server.crt --key server.key --ca device-ca.crt --devices devices
+```
+
+It accepts a report only if `tpm2_checkquote` confirms the signature, the nonce and the report, the quote covers PCR 8 and no other PCR, and the value is in the device's list. It raises an alert when a report is rejected, a value is bad (SELinux not enforcing, firewall not active, failed units, data partition missing or fuller than 85%), or no valid report came for `--max-age` seconds (1800). Alerts are printed when the state changes, and posted to `ALERT_URL` if it is set.
+
+PCR 8 changes with every release. The value can be computed before the update is rolled out, from the SHA-256 of the new `boot.img` and the SHA-256 of two firmware properties of the device, `signed` and `version` in `/proc/device-tree/chosen/bootloader`, which only change with an EEPROM update:
+
+```bash
+python3 - <sha256 of boot.img> <sha256 of signed> <sha256 of version> <<'EOF'
+import hashlib, sys
+pcr = bytes(32)
+for digest in sys.argv[1:]:
+    pcr = hashlib.sha256(pcr + bytes.fromhex(digest)).digest()
+print(pcr.hex())
+EOF
+```
+
+Add the new value before the update and remove the old one afterwards. A device that falls back to a removed release is then reported.
+
+### Confinement
+
+| Control | What it prevents |
+|---|---|
+| Own system user, no capabilities, systemd sandbox, `/dev/tpmrm0` as the only device besides the standard ones | A flaw in the service becoming root |
+| Own SELinux domain `securepi_telemetry_t`: the TPM, the key file, the health values, unit status. It cannot start or stop units or look into the services' directories on the data partition | A compromised service reading other services' data |
+| Firewall set `telemetry_senders`: TCP 8443 only, name lookups through the resolver stub | Using the service to reach anything else |
+
+**Current gaps:**
+
+- The signature proves which device sent the report and what it booted, not that the values are true. Root on the running device can have the TPM sign any text. PCR 8 covers `boot.img` and, through the dm-verity root hash inside it, the root filesystem, not what happens in memory later.
+- `firewall=active` means that the ruleset was loaded at boot. Root can change the rules afterwards without changing this value.
+- Access to the TPM device is all or nothing: a compromised report service could also ask the TPM for other operations, for example to unseal the data partition's key, which is bound to PCR 8 only.
+- The receiver keeps its state in memory. After a restart a silent device is reported once `--max-age` has passed again.
 
 ## Attacks tested on hardware
 
@@ -835,10 +893,10 @@ Attacked first with plain syslog over UDP, then with the upload over mutual TLS.
 |---|---|---|
 | Capture the traffic between device and log server | Before: `token=MY-SECRET-123` readable in `tcpdump`. After: only TLS records, the secret not in the capture, while the entries arrive on the server | TLS 1.3 |
 | Upload a forged entry in the device's name without a client certificate | Before: stored like a real line. After: `400 No required SSL certificate was sent`, nothing stored | Client certificate required |
-| Upload with a self-made certificate carrying the device's name | `400 The SSL certificate error` (`self-signed certificate`), nothing stored | Certificate must chain to the logging CA |
+| Upload with a self-made certificate carrying the device's name | `400 The SSL certificate error` (`self-signed certificate`), nothing stored | Certificate must chain to the device CA |
 | Upload without a certificate to `systemd-journal-remote` directly, configured with `TrustedCertificateFile=` | Accepted (`HTTP 202`, "Certificate checking disabled") | None: why the TLS terminator is required |
 | As root on the device, delete the journal file that holds an intruder's trace | Gone on the device, kept on the server, together with the `sudo` command that deleted it | Upload as entries are written |
-| Use the logging key file with OpenSSL but without the TPM | `Could not find private key`: the file holds only a blob the TPM has to load | Key created inside the TPM |
+| Use the TLS key file with OpenSSL but without the TPM | `Could not find private key`: the file holds only a blob the TPM has to load | Key created inside the TPM |
 
 ### Security alerts
 
@@ -859,6 +917,22 @@ Attacked first with plain syslog over UDP, then with the upload over mutual TLS.
 | `isolate none` | SSH unreachable from everywhere until the isolation ended | Isolation table |
 | Change a collected log and its line in `SHA256SUMS` | `tpm2_checkquote` rejects the archive | TPM quote over the list |
 | Present an archive with another nonce | `tpm2_checkquote` rejects it | Nonce in the quote |
+
+### Signed health reports
+
+| Attack | Result on hardware | Control |
+|---|---|---|
+| Call the heartbeat URL of section 16 from another computer | Accepted, the watcher cannot tell it from the device | None, the reason for signed reports |
+| Connect to the receiver without a client certificate, or with one from another CA that carries the device's name | TLS handshake refused | Mutual TLS |
+| Send the same report twice, or an old report after asking for a new nonce | Rejected | Nonce valid once, part of the signed data |
+| Change `failed_units=3` to `failed_units=0` in a signed report | `tpm2_checkquote` rejects it | Hash of the report in the quote |
+| Have the TPM quote another PCR, alone or together with PCR 8 | Rejected | The receiver accepts PCR 8 alone |
+| Boot a release whose PCR 8 the receiver does not know | Rejected and reported as an unexpected boot state. Accepted once the value, computed from `boot.img`, was added | PCR 8 list |
+| Let a service fail | The next report names it, the receiver raises an alert and reports the recovery | Health values |
+| Stop the reports | Alert after `--max-age` seconds | Receiver |
+| Answer the device with a self-signed server certificate | The device sends nothing (`no nonce from the receiver`) | Receiver's certificate must chain to the configured CA |
+| Connect from the report service's cgroup to another server on port 443 | Dropped, logged as `nft-drop-out` | Firewall set |
+| Hold a connection to the receiver open without a handshake | Other devices are served without delay | Handshake in its own thread with a time limit |
 
 ### Penetration test of the whole device
 
@@ -906,7 +980,7 @@ After the single controls above, the whole device was attacked the way an attack
 | Remote logging over mutual TLS with a TPM-held key | Done |
 | Security alerts from the journal, with a heartbeat | Done |
 | Incident response: network isolation and signed evidence | Done |
-| mTLS telemetry with signed heartbeats | Planned |
+| Signed health reports over mutual TLS | Done |
 
 ## Hardware and host
 
@@ -1009,17 +1083,17 @@ The host key is created once the data partition is unlocked, so on a freshly fla
 
 ### Optional remote logging
 
-Off by default. It needs a log server with a TLS terminator that requires client certificates (section 15), a logging CA, and the TPM attestation key from section 4. Add to the kas overlay:
+Off by default. It needs a log server with a TLS terminator that requires client certificates (section 15), a device CA, and the TPM attestation key from section 4. Add to the kas overlay:
 
 ```yaml
 local_conf_header:
   log-upload: |
     SECUREPI_LOG_UPLOAD = "1"
     SECUREPI_LOG_UPLOAD_URL = "https://logs.example.org:19532"
-    SECUREPI_LOG_UPLOAD_CA = "/home/user/logging-ca.crt"
+    SECUREPI_LOG_UPLOAD_CA = "/home/user/device-ca.crt"
 ```
 
-Then enroll each device once (section 15): run `securepi-log-identity request <nonce> <dir>` as root, check the certification against the pinned attestation key, sign the request with the logging CA and store the certificate with `securepi-log-identity install-cert`.
+Then enroll each device once (section 15): run `securepi-tls-identity request <nonce> <dir>` as root, check the certification against the pinned attestation key, sign the request with the device CA and store the certificate with `securepi-tls-identity install-cert`.
 
 ### Optional security alerts
 
@@ -1034,6 +1108,20 @@ local_conf_header:
 ```
 
 The heartbeat URL is optional (section 16, Heartbeat).
+
+### Optional signed health reports
+
+Off by default. They need a receiver (section 18) and a device CA. The port is always 8443. Add to the kas overlay:
+
+```yaml
+local_conf_header:
+  telemetry: |
+    SECUREPI_TELEMETRY = "1"
+    SECUREPI_TELEMETRY_URL = "https://telemetry.example.org:8443"
+    SECUREPI_TELEMETRY_CA = "/home/user/device-ca.crt"
+```
+
+Then enroll each device once as for remote logging (section 15) and store its attestation key and PCR 8 value on the receiver.
 
 ### Flash
 
@@ -1060,10 +1148,11 @@ kas.yml                       Upstream layers and branches used by the build
 yocto/layers/meta-securepi/   The SecurePi layer and distro
   conf/distro/securepi.conf     Distro policy: secure boot, dm-verity, SELinux, TPM, hardening flags
   recipes-bsp/                  TF-A armstub, U-Boot, FIT signing, signed boot.img and EEPROM, TPM overlay
-  recipes-connectivity/         Optional SSH (hardened sshd, authorized keys, firewall rule) and log upload (TPM-held identity, upload service)
+  recipes-connectivity/         Optional SSH (hardened sshd, authorized keys, firewall rule), TPM-held TLS identity, log upload, signed health reports
   recipes-kernel/linux/         Kernel hardening fragment
   recipes-core/                 Image, RAUC config, update bundle, slot switching, health check and update check, persistent journal, sysctl, busybox, banner
   recipes-security/             OP-TEE, SELinux policy, measured boot, TPM-sealed LUKS, attestation, nftables firewall, security alerts, incident response
+tools/telemetry-server.py     Reference receiver for the signed health reports
 keys/                         Example public certificates; private keys are git-ignored
 ```
 
