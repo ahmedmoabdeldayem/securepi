@@ -143,6 +143,8 @@ The image boots with SELinux in enforcing mode and a targeted policy. Every proc
 | `tee_supplicant_t` | OP-TEE helper | 10 |
 | `rauc_t` | RAUC update service and its bootloader backend | 11 |
 | `securepi_update_t` | Update check | 11 |
+| `securepi_alert_t` | Security alerts and heartbeat | 16 |
+| `securepi_telemetry_t` | Signed health reports | 18 |
 | `securepi_logger_t` | Example service that reads its config and writes its log | |
 
 It also gives device-mapper, login and syslog only the permissions LUKS and boot need. New domains are written in permissive mode, the rules are collected from the AVC log of a full run on the device, and then the domain is enforced.
@@ -597,6 +599,7 @@ The server needs a TLS terminator that requires client certificates from the dev
 - The local journal is the only buffer. If the server stays unreachable longer than the journal's size limit lasts (64 MB on a data partition of about 220 MB), the oldest entries that were not uploaded yet are lost on both sides. Nothing raises an alert when uploads stop.
 - Behind the TLS terminator all devices arrive from one address, so the server keeps one journal file for them; the certificate subject is in the terminator's log.
 - The device trusts the server certificate's chain to the configured CA, not a pinned server key.
+- The custom SELinux policy has no domain for `systemd-journal-upload`, only its systemd sandbox and the firewall limit it.
 
 ## 16. Security alerts (optional)
 
@@ -644,7 +647,7 @@ The heartbeat comes from the alert check itself, not from a separate service, so
 
 - Root on the device can stop the alert service or delete the journal before the next run. Alerts make an attack visible while it starts (failed logins, denials), not after an attacker has root.
 - Without `SECUREPI_HEARTBEAT_URL` a device that is switched off, crashed or cut off from the network sends nothing, and the absence of alerts looks the same as a quiet day.
-- The heartbeat carries no proof of where it comes from. Root on the device can read the URL, stop the alert check and send the heartbeats itself. The signed health reports (section 18) close this for a device that has a receiver.
+- The heartbeat carries no proof of where it comes from. Root on the device can read the URL, stop the alert check and send the heartbeats itself. The signed health reports (section 18) can only come from the device itself, but root on it can still have false values signed.
 - The alert text passes through the alert server (ntfy.sh in the example). It holds counts, unit names, user names and IP addresses, no secrets.
 - A service that is missing a policy rule causes the same denial on every run. It is reported once an hour until the rule is fixed.
 
