@@ -2,7 +2,7 @@ SUMMARY = "Push alerts for signs of an attack found in the journal"
 DESCRIPTION = "Every 5 minutes reads the new journal entries and sends one \
 summary of failed SSH logins, SELinux denials, failed services, failed \
 updates and a full or missing data partition to an HTTPS URL, such as an \
-ntfy.sh topic. Runs as its own user in its own SELinux domain. Installed only \
+ntfy.sh topic, and optionally calls a heartbeat URL after each run. Runs as its own user in its own SELinux domain. Installed only \
 when SECUREPI_ALERT = \"1\"."
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
@@ -27,9 +27,10 @@ SYSTEMD_AUTO_ENABLE:${PN} = "enable"
 RDEPENDS:${PN} = "curl ca-certificates securepi-firewall"
 
 python () {
-    url = d.getVar('SECUREPI_ALERT_URL')
-    if url and not url.startswith('https://'):
-        bb.fatal("SECUREPI_ALERT_URL must be an https:// URL")
+    for var in ('SECUREPI_ALERT_URL', 'SECUREPI_HEARTBEAT_URL'):
+        url = d.getVar(var)
+        if url and not url.startswith('https://'):
+            bb.fatal("%s must be an https:// URL" % var)
 }
 
 do_install() {
@@ -43,11 +44,16 @@ do_install() {
     install -d ${D}${sysconfdir}/nftables.d
     install -m 0600 ${WORKDIR}/alert.nft ${D}${sysconfdir}/nftables.d/alert.nft
 
-    # The URL may carry a secret (an ntfy topic): readable by the service only.
-    # Without it the URL comes from elsewhere, see the unit's EnvironmentFile.
-    if [ -n "${SECUREPI_ALERT_URL}" ]; then
+    # The URLs may carry a secret (an ntfy topic, a ping key): readable by the
+    # service only. Without them the URLs come from elsewhere, see the unit's
+    # EnvironmentFile.
+    if [ -n "${SECUREPI_ALERT_URL}${SECUREPI_HEARTBEAT_URL}" ]; then
         install -d ${D}${sysconfdir}/securepi
-        printf 'ALERT_URL=%s\n' "${SECUREPI_ALERT_URL}" > ${D}${sysconfdir}/securepi/alert.conf
+        : > ${D}${sysconfdir}/securepi/alert.conf
+        [ -z "${SECUREPI_ALERT_URL}" ] ||
+            printf 'ALERT_URL=%s\n' "${SECUREPI_ALERT_URL}" >> ${D}${sysconfdir}/securepi/alert.conf
+        [ -z "${SECUREPI_HEARTBEAT_URL}" ] ||
+            printf 'HEARTBEAT_URL=%s\n' "${SECUREPI_HEARTBEAT_URL}" >> ${D}${sysconfdir}/securepi/alert.conf
         chown root:securepi-alert ${D}${sysconfdir}/securepi/alert.conf
         chmod 0640 ${D}${sysconfdir}/securepi/alert.conf
     fi

@@ -16,6 +16,13 @@
 # for ALERT_REPEAT_MINUTES (60), so a fault that repeats every few minutes
 # gives one alert an hour with the total, not one every run. Anything new is
 # sent at once.
+#
+# With HEARTBEAT_URL set, every run that did its job ends with a call to that
+# URL (a dead man's switch such as healthchecks.io), and a run that could not
+# deliver an alert calls HEARTBEAT_URL/fail. The watcher raises the alarm
+# when the calls stop: device off, offline, or this check stopped. The
+# heartbeat comes from the check itself on purpose, so stopping the check
+# also stops the heartbeat.
 set -u
 
 DATA=/run/securedata
@@ -27,6 +34,15 @@ REPEAT=$(( ${ALERT_REPEAT_MINUTES:-60} * 60 ))
 # happened just before it. Without the partition it lasts until the next boot.
 STATE=$DATA/alert
 [ -w "$STATE" ] || STATE=$RUNTIME_DIRECTORY
+
+# $1: "" after a good run, "/fail" when the alert could not be sent.
+# $2: a short note the watcher shows with the call.
+heartbeat() {
+    [ -n "${HEARTBEAT_URL:-}" ] || return 0
+    curl -sS --fail --proto =https --max-time 10 --retry 2 \
+        --data-binary "$2" "$HEARTBEAT_URL$1" > /dev/null ||
+        echo "could not send the heartbeat" >&2
+}
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -101,6 +117,7 @@ if [ -s "$MSG" ]; then
     read -r LAST_TIME LAST_SIG 2>/dev/null < "$STATE/last-alert" || LAST_TIME=0
     if [ "$SIG" = "${LAST_SIG:-}" ] && [ $(( NOW - LAST_TIME )) -lt "$REPEAT" ]; then
         echo "same alert as $(date -d "@$LAST_TIME" +%H:%M), held back until $(date -d "@$(( LAST_TIME + REPEAT ))" +%H:%M)"
+        heartbeat "" "alert held back"
         exit 0
     fi
     # https only: the URL often carries a secret (an ntfy topic) and the
@@ -110,6 +127,7 @@ if [ -s "$MSG" ]; then
             -H "Priority: high" -H "Tags: warning" \
             --data-binary @- "$ALERT_URL" > /dev/null; then
         echo "could not send the alert, trying again next run" >&2
+        heartbeat /fail "could not send an alert to ALERT_URL"
         exit 1
     fi
     echo "alert sent: $(tr '\n' ';' < "$MSG" | cut -c1-200)"
@@ -117,3 +135,4 @@ if [ -s "$MSG" ]; then
     [ -s "$TMP/flags" ] && xargs touch < "$TMP/flags"
 fi
 cat "$TMP/cursor" > "$STATE/cursor"
+heartbeat "" "checked"
