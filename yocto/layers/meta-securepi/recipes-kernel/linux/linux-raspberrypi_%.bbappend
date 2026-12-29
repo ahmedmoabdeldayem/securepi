@@ -40,5 +40,11 @@ do_configure:append() {
         done
         bbfatal "securepi-hardening.cfg options not applied: see errors above"
     fi
+    # CONFIG_LSM may name an LSM that is not built in, the kernel then skips it
+    for LSM in $(sed -n 's/^CONFIG_LSM="\(.*\)"$/\1/p' "${B}/.config" | tr ',' ' '); do
+        [ "$LSM" = "capability" ] && continue
+        SYM="CONFIG_SECURITY_$(echo "$LSM" | tr 'a-z' 'A-Z')"
+        grep -qx "${SYM}=y" "${B}/.config" || bbfatal "CONFIG_LSM lists $LSM, but $SYM is not built in"
+    done
     bbnote "securepi-hardening.cfg: all options verified in .config"
 }
