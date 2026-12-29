@@ -166,7 +166,7 @@ Build-time config in `securepi-hardening.cfg` and runtime settings in `99-secure
 | `DEBUG_FS_ALLOW_NONE`, `KGDB=n`, `MAGIC_SYSRQ=n` | Kernel debugger and SysRq on the reachable UART |
 | `KEXEC=n` | Loading a different kernel at runtime and bypassing secure boot |
 | `PANIC_ON_OOPS`, `PANIC_TIMEOUT=10`, hardware watchdog (`RuntimeWatchdogSec=15s`) | Running on after a kernel bug left memory in an unknown state, and a crashed or hung device staying down until someone power cycles it |
-| `ptrace_scope=1`, `suid_dumpable=0`, `core_pattern=\|/bin/false` | Reading other processes' memory, secrets in core dumps |
+| Yama with `ptrace_scope=1`, `suid_dumpable=0`, `core_pattern=\|/bin/false` | Reading other processes' memory, secrets in core dumps |
 | Network sysctls (`rp_filter`, no redirects or source routing, `syncookies`, no forwarding) | Spoofing, traffic redirection, SYN floods, routing through the device |
 | `printk` console level 4 | Firewall and other info messages flooding the serial console (they stay in `dmesg` and the logs) |
 
@@ -780,7 +780,8 @@ Each control was checked the same way: run the attack against a build without th
 |---|---|---|---|
 | Read kernel pointers from `/proc/kallsyms` | Real addresses | All zeros | `kptr_restrict=2` |
 | Read boot-time addresses with `dmesg` | Full kernel log | Denied for non-root | `dmesg_restrict=1` |
-| `cat /proc/1/maps` as another user | Address layout of PID 1 | Permission denied | `ptrace_scope=1` |
+| `cat /proc/1/maps` as another user | Address layout of PID 1 | Permission denied | Kernel ptrace access check |
+| Read `/proc/<pid>/mem` of an unrelated process of the same user | Its memory | Permission denied, only its own child processes stay readable | Yama, `ptrace_scope=1` |
 | `su root` as `securepi` | Root shell | Fails, root account locked | No root login |
 | Child process trying to gain privileges | Works | Blocked, `NoNewPrivs` is `1` | `NoNewPrivileges` |
 | Read kernel memory through `/proc/kcore` | File present | File gone | `PROC_KCORE=n` |
