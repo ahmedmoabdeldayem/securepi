@@ -41,6 +41,7 @@ No single control is trusted on its own. Secure boot assumes someone will try to
 | Logging | One persistent journal on the encrypted partition, size limit, Forward Secure Sealing | Traces lost on reboot, logs read from a removed SD card, silent changes to sealed entries | Done |
 | Remote logging | Optional upload of the journal over mutual TLS, client key created inside the TPM and certified by the attestation key | Logs read or forged on the network, evidence deleted on the device | Done |
 | Security alerts | Optional push every 5 minutes of failed SSH logins, SELinux denials, failed services and updates, a full or missing data partition; hourly heartbeat to a dead man's switch; own user and SELinux domain, HTTPS with a verified certificate | Attacks and faults nobody notices, a device or alert service that went silent | Done |
+| Incident response | `securepi-ir`: cut the running device off the network except for one SSH address, save its state in an archive signed by the TPM | An intruder reaching further or sending data out, evidence lost in a reboot or changed later | Done |
 | Telemetry | Health and security metrics over mTLS, heartbeats signed with the TPM | A device reporting false health, forged heartbeats | Planned |
 
 ## 1. Secure boot chain
@@ -647,6 +648,62 @@ The heartbeat comes from the alert check itself, not from a separate service, so
 - The alert text passes through the alert server (ntfy.sh in the example). It holds counts, unit names, user names and IP addresses, no secrets.
 - A service that is missing a policy rule causes the same denial on every run. It is reported once an hour until the rule is fixed.
 
+## 17. Incident response
+
+When the device may be compromised, the first reflex, a reboot, is the wrong one: running programs, open connections, `/tmp`, `/run` and the audit log live in RAM and are gone afterwards. `securepi-ir` is part of every image, for root only, and covers the first two steps on the running device: contain, then collect.
+
+| Command | What it does |
+|---|---|
+| `securepi-ir isolate <ipv4-address>` | Drops all network traffic except SSH from that address |
+| `securepi-ir isolate none` | Drops all network traffic, only the serial console is left |
+| `securepi-ir release` | Ends the isolation. A reboot does too |
+| `securepi-ir collect <nonce-hex>` | Saves the state of the device in one archive in RAM, signed by the TPM |
+
+### Isolation
+
+The rules are an nftables table of their own (`inet securepi_isolation`) that runs before the normal firewall. A packet has to pass both, so isolation can only take access away, and ending it only deletes that table. Connections that are already open are cut as well. DHCP stays allowed, otherwise the device would lose its address, and SSH with it, when the lease ends. Blocked outgoing packets are logged as `nft-isolated:`, which shows what still tries to get out.
+
+The address must have an SSH session open at that moment. A mistyped one is refused, because getting back in without the serial console would take a reboot. Alerts, updates and the heartbeat are cut off too, so the watcher reports the device as down. While isolated, `/run/securepi-ir/isolated` exists, and a unit that must pause meanwhile, for example a network watchdog, can check it with `ConditionPathExists=!`.
+
+### Evidence
+
+`collect` saves processes (with the SHA-256 of the program, also when its file was deleted), connections, the firewall ruleset, kernel messages, modules, mounts, units, the update status, file lists of the RAM disks and the data partition, the journal files and the audit log. Steps that fail are listed in `errors.txt`. Environment variables and the content of files outside the logs are left out because they hold secrets. The logs can still be confidential, so keep the archive private.
+
+`SHA256SUMS` lists every file. The TPM attestation key signs the PCR 8 value together with a hash over the nonce and that list, so a later change to the evidence shows, and the archive is tied to this device, to what it booted and to the nonce.
+
+### Runbook
+
+1. Do not reboot and do not switch the device off. Log in over SSH from a machine you trust, or use the serial console.
+2. Isolate the device: `sudo securepi-ir isolate <address of that machine>`.
+3. Create a nonce on that machine (`openssl rand -hex 16`), write it down and run `sudo securepi-ir collect <nonce>` on the device.
+4. Copy the archive off the device and compare its SHA-256 with the one printed:
+
+   ```bash
+   ssh securepi@<device> 'sudo sh -c "cat /run/securepi-ir/evidence-*.tar.gz"' > evidence.tar.gz
+   ```
+
+5. Check the archive with `tpm2-tools`. `ak.pem` is the attestation key stored when the device was enrolled, not one read from the device now:
+
+   ```bash
+   tar -xzf evidence.tar.gz && cd evidence-*/
+   sha256sum --quiet -c SHA256SUMS
+   cat nonce.txt    # must be your nonce
+   tpm2_checkquote -u ../ak.pem -m quote/quote.msg -s quote/quote.sig -f quote/quote.pcrs \
+       -g sha256 -q "$(cat nonce.txt SHA256SUMS | sha256sum | cut -d' ' -f1)"
+   ```
+
+6. Investigate on the copy: programs outside `/usr`, connections to unknown addresses, new files, logins and SELinux denials around the time of the first sign.
+7. Recover: install a signed image that fixes the way in, re-create the data partition if its content cannot be trusted, and replace every secret the device could read (Wi-Fi, SSH and service credentials, alert and heartbeat URLs). Isolation has to end for an update over the network, so close the way in first or re-flash.
+8. Write down what happened, how it was noticed and what would have stopped it earlier.
+
+**Current gaps:**
+
+- Root can delete the isolation table, and raw packet sockets do not pass through it. Against an intruder who is root, also cut the device off from outside, for example by blocking it in the router or the access point.
+- The quote proves that the archive was not changed after it was signed, not that its content is true. Root, or a changed kernel, can hide things from the tools that collect it.
+- SSH during isolation is IPv4 only.
+- Renewing the DHCP lease during isolation is allowed by the rules but was not tested on hardware. An isolation that outlasts the lease could lose SSH if it fails, the serial console keeps working.
+- Reloading the firewall service flushes all tables and ends the isolation as well.
+
 ## Attacks tested on hardware
 
 Each control was checked the same way: run the attack against a build without the defense, then confirm the defense stops it on the Pi.
@@ -792,6 +849,17 @@ Attacked first with plain syslog over UDP, then with the upload over mutual TLS.
 | Reboot right after a service failed, before the next run | The failure arrives in the first alert after the reboot | Bookmark on the data partition |
 | As root, stop the alert timer, then 3 SSH logins as `attacker` | Before: no notification at all. After: the watcher reported the device as down once the period and grace time had passed without a heartbeat, and up again within a minute of the timer being started | Heartbeat sent by the alert check |
 
+### Incident response
+
+| Attack | Result on hardware | Control |
+|---|---|---|
+| Keep a download running from a service that is allowed out, then isolate the device | Before: the file keeps growing. After: not one more byte, and new connections from the same service time out and are logged as `nft-isolated:` | Isolation table before the normal firewall |
+| Connect to SSH over another address (IPv6) while the device is isolated for one IPv4 address | Before: port 22 open. During isolation: no answer, while new logins from the allowed address work. After `release`: open again | Isolation table |
+| Isolate with an address that has no SSH session | Refused, nothing changed | Check for an open session |
+| `isolate none` | SSH unreachable from everywhere until the isolation ended | Isolation table |
+| Change a collected log and its line in `SHA256SUMS` | `tpm2_checkquote` rejects the archive | TPM quote over the list |
+| Present an archive with another nonce | `tpm2_checkquote` rejects it | Nonce in the quote |
+
 ### Penetration test of the whole device
 
 After the single controls above, the whole device was attacked the way an attacker would go about it: reconnaissance, the reachable service, the local network, a compromised service, then the binaries themselves.
@@ -837,6 +905,7 @@ After the single controls above, the whole device was attacked the way an attack
 | Persistent, sealed journal | Done |
 | Remote logging over mutual TLS with a TPM-held key | Done |
 | Security alerts from the journal, with a heartbeat | Done |
+| Incident response: network isolation and signed evidence | Done |
 | mTLS telemetry with signed heartbeats | Planned |
 
 ## Hardware and host
@@ -994,7 +1063,7 @@ yocto/layers/meta-securepi/   The SecurePi layer and distro
   recipes-connectivity/         Optional SSH (hardened sshd, authorized keys, firewall rule) and log upload (TPM-held identity, upload service)
   recipes-kernel/linux/         Kernel hardening fragment
   recipes-core/                 Image, RAUC config, update bundle, slot switching, health check and update check, persistent journal, sysctl, busybox, banner
-  recipes-security/             OP-TEE, SELinux policy, measured boot, TPM-sealed LUKS, attestation, nftables firewall, security alerts
+  recipes-security/             OP-TEE, SELinux policy, measured boot, TPM-sealed LUKS, attestation, nftables firewall, security alerts, incident response
 keys/                         Example public certificates; private keys are git-ignored
 ```
 
