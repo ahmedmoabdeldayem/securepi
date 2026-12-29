@@ -1,0 +1,40 @@
+[Unit]
+Description=Send a health report signed by the TPM
+Wants=network-online.target
+Requires=securepi-tls-identity.service
+After=network-online.target securepi-tls-identity.service tpm-attest-provision.service
+# Not enrolled yet: no certificate, no report
+ConditionPathExists=/run/securepi-tls/cert.pem
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/securepi/securepi-telemetry
+EnvironmentFile=/etc/securepi-telemetry/telemetry.conf
+User=securepi-telemetry
+Group=securepi-telemetry
+# The TPM device, for the quote and the TLS key, and the key file
+SupplementaryGroups=tss securepi-tls
+# The receiver's port and name lookups only (telemetry.nft)
+NFTSet=cgroup:inet:securepi:telemetry_senders cgroup:inet:securepi:dns_clients
+TimeoutStartSec=2min
+
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+DevicePolicy=closed
+DeviceAllow=/dev/tpmrm0 rw
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

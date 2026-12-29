@@ -15,7 +15,8 @@ RDEPENDS:${PN} = "tpm2-tools tpm-measure-boot securepi-keystore openssl-bin"
 
 do_install() {
     install -d ${D}${bindir}
-    install -m 0750 ${WORKDIR}/securepi-attest.sh ${D}${bindir}/securepi-attest
+    # Holds no secret: access to the TPM device decides who can use it
+    install -m 0755 ${WORKDIR}/securepi-attest.sh ${D}${bindir}/securepi-attest
 
     install -d ${D}${systemd_system_unitdir}
     install -m 0644 ${WORKDIR}/tpm-attest-provision.service ${D}${systemd_system_unitdir}/

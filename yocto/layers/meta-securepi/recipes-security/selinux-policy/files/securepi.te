@@ -678,3 +678,64 @@ allow securepi_alert_t cert_t:file { read open getattr };
 allow securepi_alert_t self:udp_socket { create connect getattr setopt read write };
 allow securepi_alert_t self:tcp_socket { create connect getattr getopt setopt read write shutdown };
 allow securepi_alert_t http_port_t:tcp_socket name_connect;
+
+########################################
+# Signed health reports (optional, SECUREPI_TELEMETRY): securepi-telemetry, run
+# by its timer as the user securepi-telemetry. It reads the health values, has
+# the TPM sign them and posts the report with curl, whose client key is in the
+# TPM as well. The firewall (telemetry.nft) limits it to the receiver's port.
+########################################
+require {
+    type tpm_device_t;
+    type init_t;
+    class chr_file { open read write getattr ioctl };
+    class system status;
+    class service status;
+}
+
+type securepi_telemetry_t;
+type securepi_telemetry_exec_t;
+type securepi_tls_key_t;
+typeattribute securepi_telemetry_t domain;
+typeattribute securepi_telemetry_t daemon;
+typeattribute securepi_telemetry_exec_t file_type, exec_type;
+typeattribute securepi_tls_key_t file_type;
+role system_r types securepi_telemetry_t;
+permissive securepi_telemetry_t;
+
+# Entry, as for the alerts above
+allow securepi_telemetry_t securepi_telemetry_exec_t:file { entrypoint read open getattr execute map ioctl };
+allow init_t securepi_telemetry_exec_t:file { execute read open getattr };
+allow init_t securepi_telemetry_t:process transition;
+allow init_t securepi_telemetry_t:process2 nnp_transition;
+type_transition init_t securepi_telemetry_exec_t:process securepi_telemetry_t;
+allow securepi_telemetry_t init_t:fd use;
+
+# The shell tools, curl and tpm2-tools run inside the domain, no transition
+allow securepi_telemetry_t shell_exec_t:file { read open getattr execute map };
+allow securepi_telemetry_t self:fifo_file { read write getattr ioctl };
+allow securepi_telemetry_t bin_t:dir search;
+allow securepi_telemetry_t bin_t:lnk_file read;
+allow securepi_telemetry_t bin_t:file { read open getattr execute execute_no_trans map };
+
+# The TPM, for the quote and the TLS signature, and the key file that only
+# this TPM can use
+allow securepi_telemetry_t tpm_device_t:chr_file { open read write getattr ioctl };
+allow securepi_telemetry_t securepi_tls_key_t:dir search;
+allow securepi_telemetry_t securepi_tls_key_t:file { read open getattr };
+
+# Scratch files (PrivateTmp)
+allow securepi_telemetry_t tmp_t:dir { search getattr open read write add_name remove_name create rmdir };
+allow securepi_telemetry_t tmp_t:file { create getattr open read write append unlink };
+
+# The receiver: name lookup through the resolver stub, then mutual TLS
+allow securepi_telemetry_t etc_t:file { read open getattr };
+allow securepi_telemetry_t etc_t:lnk_file read;
+allow securepi_telemetry_t cert_t:dir search;
+allow securepi_telemetry_t cert_t:file { read open getattr };
+allow securepi_telemetry_t net_conf_t:file { read open getattr };
+allow securepi_telemetry_t systemd_resolved_runtime_t:dir search;
+allow securepi_telemetry_t systemd_resolved_runtime_t:file { read open getattr };
+allow securepi_telemetry_t self:udp_socket { create connect getattr setopt read write };
+allow securepi_telemetry_t self:tcp_socket { create connect getattr getopt setopt read write shutdown };
+allow securepi_telemetry_t http_port_t:tcp_socket name_connect;

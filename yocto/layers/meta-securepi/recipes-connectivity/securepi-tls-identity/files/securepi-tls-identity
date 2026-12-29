@@ -1,21 +1,22 @@
 #!/bin/sh
-# The device's identity for the log upload: an ECDSA P-256 key created inside
-# the TPM, never exportable, and the certificate the logging CA issued for it.
+# The device's identity for mutual TLS (log upload, telemetry): an ECDSA P-256
+# key created inside the TPM, never exportable, and the certificate the device
+# CA issued for it.
 # Both live in TPM NV memory, so they survive a re-flash and a re-provisioned
 # data partition. Only a TPM clear removes them.
 #
-#   securepi-log-identity request <nonce-hex> <dir>
+#   securepi-tls-identity request <nonce-hex> <dir>
 #       Create the key if there is none, certify it with the attestation key
 #       (TPM2_Certify: the key is in this TPM and cannot leave it) and write a
 #       certificate request that carries the nonce as its challenge password,
 #       signed with the key, which proves the request is fresh. <dir> gets
 #       key.pub, certify.attest, certify.sig and request.csr for the
 #       enrollment, which checks them before the CA signs.
-#   securepi-log-identity install-cert <cert.pem>
+#   securepi-tls-identity install-cert <cert.pem>
 #       Store the certificate the CA issued.
-#   securepi-log-identity start
-#       At boot: put the key file and the certificate into /run/securepi-log
-#       for systemd-journal-upload.
+#   securepi-tls-identity start
+#       At boot: put the key file and the certificate into /run/securepi-tls,
+#       readable by the group securepi-tls.
 set -e
 
 SRK=0x81000001
@@ -23,7 +24,7 @@ AK=0x81010002
 NV_PUB=0x01500030
 NV_PRIV=0x01500031
 NV_CERT=0x01500032
-RUN=/run/securepi-log
+RUN=/run/securepi-tls
 
 export TPM2TOOLS_TCTI=device:/dev/tpmrm0
 WORK=$(mktemp -d)
@@ -102,17 +103,18 @@ case "${1:-}" in
         nv_store "$NV_CERT" "$2"
         ;;
     start)
-        # Not enrolled yet: no error, systemd-journal-upload just does not
-        # start until the certificate is in place
+        # Not enrolled yet: no error, the services that need the certificate
+        # do not start until it is in place
         if ! have_nv "$NV_CERT"; then
-            echo "No logging certificate in the TPM yet: enroll the device first"
+            echo "No certificate in the TPM yet: enroll the device first"
             exit 0
         fi
-        install -d -m 0750 -g systemd-journal-upload "$RUN"
+        install -d -m 0750 -g securepi-tls "$RUN"
         key_file "$RUN/key.pem"
         nv_read "$NV_CERT" "$RUN/cert.pem"
-        chgrp systemd-journal-upload "$RUN/key.pem" "$RUN/cert.pem"
+        chgrp securepi-tls "$RUN/key.pem" "$RUN/cert.pem"
         chmod 0640 "$RUN/key.pem" "$RUN/cert.pem"
+        restorecon -R "$RUN"
         ;;
     *)
         echo "usage: $0 request <nonce-hex> <dir> | install-cert <cert.pem> | start" >&2

@@ -1,0 +1,3 @@
+# Signed health reports reach the receiver's port and nothing else
+add set inet securepi telemetry_senders { typeof socket cgroupv2 level 2; }
+add rule inet securepi output_extra socket cgroupv2 level 2 @telemetry_senders tcp dport 8443 accept

@@ -1,0 +1,76 @@
+#!/bin/sh
+# Signed health report, run every 10 minutes by its timer.
+#
+# 1. GET  TELEMETRY_URL/nonce    a random number of the receiver, valid once
+# 2. collect the health values
+# 3. the TPM attestation key signs PCR 8 and a SHA-256 over the nonce line and
+#    the report (a quote)
+# 4. POST TELEMETRY_URL/report   the report and the quote
+#
+# So the receiver knows which device sent the report, what it booted, that it
+# is not a recording and that nothing was changed on the way. It does not know
+# that the values are true: root on the running device can have the TPM sign
+# any text.
+#
+# Both requests use mutual TLS 1.3 with the client key in the TPM.
+set -u
+
+TLS=/run/securepi-tls
+CONF=/etc/securepi-telemetry
+DATA=/run/securedata
+[ -n "${TELEMETRY_URL:-}" ] || { echo "TELEMETRY_URL is not set" >&2; exit 1; }
+
+TMP=$(mktemp -d) || exit 1
+trap 'rm -rf "$TMP"' EXIT
+
+# OPENSSL_CONF loads the tpm2 provider, for curl alone: the TPM tools open the
+# device themselves
+request() {
+    OPENSSL_CONF=/etc/ssl/openssl-tpm2.cnf TPM2OPENSSL_TCTI=device:/dev/tpmrm0 \
+        curl -sS --fail --proto =https --tlsv1.3 --max-time 30 --max-filesize 1024 \
+        --cacert "$CONF/ca.crt" --cert "$TLS/cert.pem" --key "$TLS/key.pem" "$@"
+}
+
+# One "key=value" per line. A value that cannot be read is sent as unknown,
+# never as a good one.
+health() {
+    echo "time=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "version=$(sed -n 's/^VERSION_ID="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' /etc/os-release)"
+    echo "boot_id=$(cat /proc/sys/kernel/random/boot_id || echo unknown)"
+    echo "uptime_seconds=$(cut -d. -f1 /proc/uptime || echo unknown)"
+    echo "selinux=$(cat /sys/fs/selinux/enforce || echo unknown)"
+    FIREWALL=$(systemctl is-active securepi-firewall.service)
+    echo "firewall=${FIREWALL:-unknown}"
+    if systemctl list-units --failed --plain --no-legend --no-pager > "$TMP/failed"; then
+        echo "failed_units=$(( $(wc -l < "$TMP/failed") ))"
+        echo "failed_names=$(cut -d' ' -f1 "$TMP/failed" | head -n 5 | tr '\n' ' ')"
+    else
+        echo "failed_units=unknown"
+    fi
+    if grep -q " $DATA " /proc/mounts; then
+        echo "data_used_percent=$(df -P "$DATA" | awk 'NR == 2 { sub("%", "", $5); print $5 }')"
+    else
+        echo "data_used_percent=missing"
+    fi
+    echo "memory_available_kb=$(awk '$1 == "MemAvailable:" { print $2 }' /proc/meminfo)"
+    echo "temperature_millidegree=$(cat /sys/class/thermal/thermal_zone0/temp || echo unknown)"
+}
+
+NONCE=$(request "$TELEMETRY_URL/nonce") || { echo "no nonce from the receiver" >&2; exit 1; }
+echo "$NONCE" | grep -Eq '^[0-9a-f]{64}$' || { echo "the receiver sent no valid nonce" >&2; exit 1; }
+
+health > "$TMP/report"
+QUALIFIER=$({ echo "$NONCE"; cat "$TMP/report"; } | sha256sum | cut -d' ' -f1)
+TPM2TOOLS_TCTI=device:/dev/tpmrm0 securepi-attest quote "$QUALIFIER" "$TMP/quote" ||
+    { echo "the TPM did not sign the report" >&2; exit 1; }
+
+{
+    cat "$TMP/report"
+    echo
+    for PART in msg sig pcrs; do
+        echo "quote.$PART=$(base64 -w 0 "$TMP/quote/quote.$PART")"
+    done
+} > "$TMP/body"
+request -o /dev/null -H "Content-Type: text/plain" --data-binary "@$TMP/body" "$TELEMETRY_URL/report" ||
+    { echo "the receiver did not accept the report" >&2; exit 1; }
+echo "report sent"

@@ -42,3 +42,7 @@
 /usr/lib/securepi/securepi-alert        --      system_u:object_r:securepi_alert_exec_t:s0
 /run/securedata/alert(/.*)?                     system_u:object_r:securepi_alert_state_t:s0
 /run/securepi-alert(/.*)?                       system_u:object_r:securepi_alert_state_t:s0
+# Signed health reports (optional), and the TLS client key file, which only
+# the device's own TPM can use
+/usr/lib/securepi/securepi-telemetry    --      system_u:object_r:securepi_telemetry_exec_t:s0
+/run/securepi-tls(/.*)?                         system_u:object_r:securepi_tls_key_t:s0
