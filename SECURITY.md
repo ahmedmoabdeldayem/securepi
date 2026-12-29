@@ -4,8 +4,8 @@ SecurePi is a reference implementation of a hardened Linux stack for the
 Raspberry Pi 5 (secure boot, dm-verity, LUKS with a TPM-sealed key, SELinux,
 kernel hardening, OP-TEE, remote attestation, signed A/B updates, a
 deny-by-default firewall, optional key-only SSH, a persistent sealed journal,
-optional remote logging over mutual TLS). It is not a finished product. Read the
-notes below before you build anything you rely on.
+optional remote logging over mutual TLS, optional security alerts). It is not
+a finished product. Read the notes below before you build anything you rely on.
 
 ## Reporting a vulnerability
 
@@ -39,8 +39,8 @@ practice on a board you can afford to lose before enabling OTP locking.
 ## Scope
 
 Features marked Done in the README are implemented and were tested on hardware.
-Features marked In progress or Planned (mTLS telemetry and monitoring) are not
-implemented and give no protection.
+Features marked In progress or Planned (mTLS telemetry and heartbeat
+monitoring) are not implemented and give no protection.
 The README also lists the known gaps in the current image, for example that the
 kernel still allows `setenforce 0` and does not yet refuse unsigned modules, and
 that OP-TEE on the Pi 5 has no hardware memory isolation and no hardware unique
@@ -57,4 +57,6 @@ network can still set them. The journal is persistent and sealed, but root can
 still delete it, and `journalctl --verify` can report false failures for files
 that span a journald restart. The remote log server must check client
 certificates itself or behind a TLS terminator: some builds of
-systemd-journal-remote cannot, and accept any client.
+systemd-journal-remote cannot, and accept any client. Security alerts stop
+when root stops the service or the device goes offline, and nothing reports
+the silence yet.

@@ -40,7 +40,8 @@ No single control is trusted on its own. Secure boot assumes someone will try to
 | Remote access | Optional SSH, off by default: keys only, one user, no forwarding, host key on the encrypted partition, LAN only and rate limited | Password guessing, stolen or changing host keys, tunnels through the device | Done |
 | Logging | One persistent journal on the encrypted partition, size limit, Forward Secure Sealing | Traces lost on reboot, logs read from a removed SD card, silent changes to sealed entries | Done |
 | Remote logging | Optional upload of the journal over mutual TLS, client key created inside the TPM and certified by the attestation key | Logs read or forged on the network, evidence deleted on the device | Done |
-| Telemetry | Health and security metrics over mTLS | A device reporting false health, unnoticed failures | Planned |
+| Security alerts | Optional push every 5 minutes of failed SSH logins, SELinux denials, failed services and updates, a full or missing data partition; own user and SELinux domain, HTTPS with a verified certificate | Attacks and faults nobody notices | Done |
+| Telemetry | Health and security metrics over mTLS, heartbeat checked by a server | A device reporting false health, a device that went silent | Planned |
 
 ## 1. Secure boot chain
 
@@ -596,6 +597,44 @@ The server needs a TLS terminator that requires client certificates from the log
 - Behind the TLS terminator all devices arrive from one address, so the server keeps one journal file for them; the certificate subject is in the terminator's log.
 - The device trusts the server certificate's chain to the logging CA, not a pinned server key.
 
+## 16. Security alerts (optional)
+
+With `SECUREPI_ALERT = "1"` the device tells someone when something looks wrong, instead of only writing it to the journal. Every 5 minutes `securepi-alert` reads the journal entries written since its last run and sends one summary as an HTTPS POST to `SECUREPI_ALERT_URL`, for example an [ntfy](https://ntfy.sh) topic. When nothing was found, nothing is sent.
+
+| Watched | Example line in the alert |
+|---|---|
+| Failed SSH logins (unknown user, rejected password or key), with the source addresses | `3 failed SSH logins from 192.168.1.50 (3)` |
+| SELinux denials, with the most frequent program, permission and object class | `wpa_supplicant: sendto on unix_dgram_socket (1)` |
+| Services that failed | `service failed: demo-crash.service (exit-code)` |
+| Failed or refused updates (RAUC, update check, trial boot) | `update: install of 2.1 failed, not trying it again` |
+| Data partition not mounted, or fuller than `ALERT_DISK_PERCENT` (85) | `data partition 86% full` |
+| Every message of the services in `ALERT_IDENTIFIERS` | for services that only log when something is wrong |
+
+### Bookmark
+
+The position in the journal (a journalctl cursor) is kept on the data partition, so a reboot does not skip what happened just before it. It only moves on once the alert was delivered: while the server cannot be reached, the next run sends everything since the last delivered alert. Without a bookmark (first run) the check covers the current boot.
+
+### Confinement
+
+| Control | What it prevents |
+|---|---|
+| Own system user, only extra access the `systemd-journal` group, no capabilities, systemd sandbox | A flaw in the parsing becoming root |
+| Own SELinux domain `securepi_alert_t`: journal files, the shell tools, `curl`, its bookmark, name lookups and HTTPS. It cannot list the data partition | A compromised alert service reading the other services' data |
+| Firewall set `alert_senders`: TCP 443 only, name lookups through the resolver stub | Using the alert service to reach anything else |
+| `curl` with the system CA certificates, `--proto =https`. BusyBox `wget` is not used: its TLS accepts self-signed, expired and wrong-host certificates | Alerts sent in clear text, read or dropped by a server that only pretends to be the alert server |
+| At most one alert per run, at most 3500 bytes | A flood of log lines becoming a flood of notifications |
+
+### URL
+
+`SECUREPI_ALERT_URL` must start with `https://`. It is written to `/etc/securepi/alert.conf`, readable only by root and the service. With ntfy.sh, anyone who knows the topic name can read the alerts, so the name has to be as hard to guess as a password. A layer can leave `SECUREPI_ALERT_URL` empty and give `ALERT_URL` to the service another way, for example from a secret that is decrypted at boot, through a drop-in with `EnvironmentFile=`.
+
+**Current gaps:**
+
+- Root on the device can stop the alert service or delete the journal before the next run. Alerts make an attack visible while it starts (failed logins, denials), not after an attacker has root.
+- A device that is switched off, crashed or cut off from the network sends nothing, and the absence of alerts looks the same as a quiet day. A heartbeat that a server expects is planned with the telemetry work.
+- The alert text passes through the alert server (ntfy.sh in the example). It holds counts, unit names, user names and IP addresses, no secrets.
+- Denials the alert service causes itself are reported on its next run, so a policy that is missing a rule shows up as an alert every 5 minutes until it is fixed.
+
 ## Attacks tested on hardware
 
 Each control was checked the same way: run the attack against a build without the defense, then confirm the defense stops it on the Pi.
@@ -732,6 +771,14 @@ Attacked first with plain syslog over UDP, then with the upload over mutual TLS.
 | As root on the device, delete the journal file that holds an intruder's trace | Gone on the device, kept on the server, together with the `sudo` command that deleted it | Upload as entries are written |
 | Use the logging key file with OpenSSL but without the TPM | `Could not find private key`: the file holds only a blob the TPM has to load | Key created inside the TPM |
 
+### Security alerts
+
+| Attack | Result on hardware | Control |
+|---|---|---|
+| 3 SSH logins as `attacker` from another machine, a service that crashes, an SELinux denial | Before: only in the journal and audit log, nobody notified. After: one push within 5 minutes listing all three, with the attacker's address | `securepi-alert` |
+| Send HTTPS to servers with a self-signed, an expired and a wrong-host certificate | BusyBox `wget`: accepted all three. `curl`: refused all three (`SSL certificate problem`) | `curl` with the system CA certificates |
+| Reboot right after a service failed, before the next run | The failure arrives in the first alert after the reboot | Bookmark on the data partition |
+
 ### Penetration test of the whole device
 
 After the single controls above, the whole device was attacked the way an attacker would go about it: reconnaissance, the reachable service, the local network, a compromised service, then the binaries themselves.
@@ -776,7 +823,8 @@ After the single controls above, the whole device was attacked the way an attack
 | Penetration test of the whole device | Done |
 | Persistent, sealed journal | Done |
 | Remote logging over mutual TLS with a TPM-held key | Done |
-| mTLS telemetry and monitoring | Planned |
+| Security alerts from the journal | Done |
+| mTLS telemetry and heartbeat monitoring | Planned |
 
 ## Hardware and host
 
@@ -891,6 +939,17 @@ local_conf_header:
 
 Then enroll each device once (section 15): run `securepi-log-identity request <nonce> <dir>` as root, check the certification against the pinned attestation key, sign the request with the logging CA and store the certificate with `securepi-log-identity install-cert`.
 
+### Optional security alerts
+
+Off by default. Add to the kas overlay, with an HTTPS URL that takes a plain text POST (here an ntfy.sh topic, subscribe to it in the ntfy app):
+
+```yaml
+local_conf_header:
+  alerts: |
+    SECUREPI_ALERT = "1"
+    SECUREPI_ALERT_URL = "https://ntfy.sh/<hard to guess topic name>"
+```
+
 ### Flash
 
 ```bash
@@ -919,7 +978,7 @@ yocto/layers/meta-securepi/   The SecurePi layer and distro
   recipes-connectivity/         Optional SSH (hardened sshd, authorized keys, firewall rule) and log upload (TPM-held identity, upload service)
   recipes-kernel/linux/         Kernel hardening fragment
   recipes-core/                 Image, RAUC config, update bundle, slot switching, health check and update check, persistent journal, sysctl, busybox, banner
-  recipes-security/             OP-TEE, SELinux policy, measured boot, TPM-sealed LUKS, attestation, nftables firewall
+  recipes-security/             OP-TEE, SELinux policy, measured boot, TPM-sealed LUKS, attestation, nftables firewall, security alerts
 keys/                         Example public certificates; private keys are git-ignored
 ```
 
