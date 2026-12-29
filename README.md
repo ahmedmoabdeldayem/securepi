@@ -38,7 +38,11 @@ No single control is trusted on its own. Secure boot assumes someone will try to
 | Updates | RAUC A/B with signed verity bundles, version check and TPM rollback floor, automatic rollback, per-slot TPM-sealed data key, confined updater | Unsigned, tampered, older or broken updates | Done |
 | Network | nftables deny by default, in and out, egress and name lookups tied to services, no DNS from router advertisements, random IPv6 addresses | Remote access, a compromised service reaching the network, phoning home or tunnelling data through DNS, forged DNS servers on the LAN | Done |
 | Remote access | Optional SSH, off by default: keys only, one user, no forwarding, host key on the encrypted partition, LAN only and rate limited | Password guessing, stolen or changing host keys, tunnels through the device | Done |
-| Telemetry | mTLS and TLS remote syslog | Reading or forging device logs | Planned |
+| Logging | One persistent journal on the encrypted partition, size limit, Forward Secure Sealing | Traces lost on reboot, logs read from a removed SD card, silent changes to sealed entries | Done |
+| Remote logging | Optional upload of the journal over mutual TLS, client key created inside the TPM and certified by the attestation key | Logs read or forged on the network, evidence deleted on the device | Done |
+| Security alerts | Optional push every 5 minutes of failed SSH logins, SELinux denials, failed services and updates, a full or missing data partition; hourly heartbeat to a dead man's switch; own user and SELinux domain, HTTPS with a verified certificate | Attacks and faults nobody notices, a device or alert service that went silent | Done |
+| Incident response | `securepi-ir`: cut the running device off the network except for one SSH address, save its state in an archive signed by the TPM | An intruder reaching further or sending data out, evidence lost in a reboot or changed later | Done |
+| Telemetry | Optional health report every 10 minutes over mutual TLS, signed by the TPM together with PCR 8 and a nonce of the receiver | Forged, replayed or altered health reports, a device running unexpected software, a silent device | Done |
 
 ## 1. Secure boot chain
 
@@ -139,6 +143,8 @@ The image boots with SELinux in enforcing mode and a targeted policy. Every proc
 | `tee_supplicant_t` | OP-TEE helper | 10 |
 | `rauc_t` | RAUC update service and its bootloader backend | 11 |
 | `securepi_update_t` | Update check | 11 |
+| `securepi_alert_t` | Security alerts and heartbeat | 16 |
+| `securepi_telemetry_t` | Signed health reports | 18 |
 | `securepi_logger_t` | Example service that reads its config and writes its log | |
 
 It also gives device-mapper, login and syslog only the permissions LUKS and boot need. New domains are written in permissive mode, the rules are collected from the AVC log of a full run on the device, and then the domain is enforced.
@@ -173,7 +179,7 @@ Modules are signed (`MODULE_SIG`), but unsigned modules are not refused yet: `MO
 | Read-only root filesystem plus dm-verity | Writing a backdoor to `/`; a remount gets caught by dm-verity |
 | Minimal distro (no X11, Wayland, OpenGL, Vulkan, Bluetooth, 3G, NFC; no `debug-tweaks`) | Less code to exploit, no debug shortcuts in the image |
 | No SUID busybox (`BUSYBOX_SPLIT_SUID=0`) | A common local privilege escalation path |
-| Sandboxed syslog (`NoNewPrivileges`, `ProtectSystem=full`, `ProtectHome`, `ProtectKernel*`, `RestrictAddressFamilies=AF_UNIX`, `MemoryDenyWriteExecute`) | A compromised logger gaining privileges, running shellcode or using the network |
+| No separate syslog or klogd daemon: journald takes `/dev/log` and the kernel log itself | Two more daemons that see every log message |
 | Root login disabled, console user `securepi` | Logging in as root directly |
 | SUID allowlist: only `sudo`, `unix_chkpwd` and the D-Bus activation helper (message bus group only) keep the SUID bit, and the build fails on any other SUID or SGID file | Privilege escalation through setuid programs the device does not need (`su`, `newgrp`, `mount`, `umount`, `seunshare` had it before) |
 
@@ -478,6 +484,8 @@ The stub is also a way out: the resolver forwards any name it is asked for, so d
 
 The resolver only reaches nameservers on private or link-local addresses (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`, `fe80::/10`), so a process that joins its cgroup cannot reach a server on the internet. The public fallback servers are turned off (`FallbackDNS=`) because the firewall would drop them anyway.
 
+DNSSEC validation is off (`DNSSEC=no`). systemd is built with gcrypt for journal sealing, which gives the resolver DNSSEC support as well, and home routers often forward answers without the proofs DNSSEC needs for unsigned domains: in `allow-downgrade` mode every lookup of such a name failed. The connections that follow a lookup are protected by TLS certificate checks, SSH host keys and signed update bundles.
+
 ### Network configuration
 
 Router advertisements and DHCPv6 replies are not authenticated: any machine on the link can send them, and a single forged router advertisement used to be enough to add a DNS server (see the penetration test below). The wired network therefore takes DNS servers from DHCPv4 only (`UseDNS=no` for router advertisements and DHCPv6, in a drop-in for `80-wired.network`).
@@ -495,7 +503,7 @@ Other layers add rules through `/etc/nftables.d/*.nft`: a set of their own, rule
 - Changing the ruleset needs `CAP_NET_ADMIN`, which unconfined root on the serial console still has, so root can run `nft flush ruleset`.
 - Root can move a shell into an allowed service's cgroup and use its permission. DNS then only reaches nameservers on the local network, but NTP and update traffic still go to any address. Root can also tunnel data through the resolver's D-Bus interface.
 - Closing both is the same work as the console password and `sudo` defaults in [SECURITY.md](SECURITY.md): confine or lock down the interactive shell.
-- An allowed service can still encode data in its own DNS queries, and the router forwards them. Limiting that needs query monitoring and the authenticated telemetry planned next.
+- An allowed service can still encode data in its own DNS queries, and the router forwards them. Limiting that needs query monitoring.
 - DHCPv4 is not authenticated either: a rogue DHCP server that answers before the real one can still set the DNS server. TLS certificate checks, the SSH host key and signed update bundles are not affected by forged DNS answers, only availability is.
 - Log lines are rate limited for the whole ruleset (10 per minute), so during a port scan most drops are not logged.
 
@@ -517,12 +525,245 @@ The image has no SSH unless it is built with `SECUREPI_SSH = "1"`. Then it runs 
 
 The stock read-only-rootfs setup keeps host keys in `/var/run/ssh`, a RAM disk, so they change on every boot. With `SECUREPI_SSH = "1"`, `sshdgenkeys.service` waits for `tpm-luks-unlock.service` and creates the key in the data partition. If the partition is not unlocked, SSH does not start, rather than falling back to a throwaway key. The key survives reboots and A/B updates, and is replaced only when the data partition is provisioned again.
 
-SSH log messages go to the system log (`/var/log/messages`, facility `auth`), not to the journal.
+SSH log messages go to the journal like everything else (`journalctl -t sshd`).
 
 **Current gaps:**
 
 - An SSH login lands in `unconfined_t`, like the serial console (the `ssh_sysadm_login` boolean is set when SSH is enabled). With the default passwordless `sudo`, an authorized key is full root. Confining the interactive shell, listed under the firewall gaps above, applies to SSH as well.
 - The rate limit counts per source address. Guessing is pointless without passwords, but many addresses on the local network can still open many connections.
+
+## 14. Logging
+
+All logs go to one place, the systemd journal. There is no separate syslog daemon: messages sent to `/dev/log` (sshd, `logger`, other daemons) and the kernel log are stored in the journal directly.
+
+| Control | What it prevents |
+|---|---|
+| Journal on the LUKS data partition (`/run/securedata/journal`), bind-mounted on `/var/log/journal` by `securepi-journal.service` once the partition is unlocked | Traces of an intrusion or a crash disappearing on the next reboot, logs read from a removed SD card |
+| The part of the boot before the unlock is kept in RAM and moved over | Losing the early boot |
+| One machine ID per device, kept on the data partition and given to journald after the unlock | Every boot in its own journal directory outside the size limit, and the sealing key not loading (it is tied to the machine ID) |
+| `SystemMaxUse=64M`, oldest entries removed first | A log flood filling the data partition |
+| Forward Secure Sealing (`Seal=yes`, systemd built with `gcrypt`): the sealing key on the device moves forward every 15 minutes and the old one is erased | Changing entries sealed before a compromise without `journalctl --verify` noticing |
+
+The read-only root has no machine ID, so systemd generates a random one at every boot. The journal directory and the sealing key depend on it, so `securepi-journal.service` creates one per device on the data partition, bind-mounts it on `/etc/machine-id` and restarts journald with it.
+
+The sealing key pair is created on the first boot that unlocks the data partition. The verification key is printed once, on the console only, and is never written to the journal: whoever holds it can forge seals, so it is kept off the device. To check the journal, on the device or on a copy of the journal files elsewhere:
+
+```bash
+journalctl --verify --verify-key=<verification key>
+```
+
+**Current gaps:**
+
+- Root on the device can still delete the journal, or the whole data partition. Sealing only shows that sealed entries were changed. Copying every entry off the device as it is written (remote logging, section 15) is what makes deleting pointless.
+- `journalctl --verify` can report `Tag failed verification` for journal files that were open across a journald restart or a rotation, which the boot does on purpose to switch to the device's machine ID. Files written after a clean start verify. Treat a failure as a reason to look, not as proof of tampering.
+- Entries from the part of the boot before the data partition is unlocked are not sealed.
+- Services started before the unlock keep the random machine ID of that boot.
+
+## 15. Remote logging (optional)
+
+With `SECUREPI_LOG_UPLOAD = "1"` the device sends every journal entry to a log server as it is written (`systemd-journal-upload` to `systemd-journal-remote`), over TLS 1.3 with a client certificate. Root on the device can still delete the local journal, but by then the entries are on the server.
+
+### The device's TLS key
+
+The client key belongs to `securepi-tls-identity`, which the health reports (section 18) use as well. It is an ECDSA P-256 key created inside the TPM (`fixedTPM`, `fixedParent`, `sensitiveDataOrigin`, signing only). It never exists outside the TPM: OpenSSL signs the TLS handshake through the `tpm2` provider (tpm2-openssl 1.3.0, which keeps TPM keys non-exportable and leaves hashing to the default provider; the 1.1.1 in meta-tpm runs this TPM, which has three transient object slots, out of memory during a handshake).
+
+| What | Where |
+|---|---|
+| Storage root key the TLS key is created under | Persistent handle `0x81000001` |
+| Public part, TPM-encrypted private part, certificate | TPM NV indices `0x01500030` to `0x01500032` |
+| Key file and certificate for the services | Written to `/run/securepi-tls` at boot (`securepi-tls-identity start`), readable by the group `securepi-tls`; the key file is useless without this TPM |
+| Upload position | `/run/securedata/log-upload` (data partition), so an upload interrupted by a reboot or an outage resumes where it stopped |
+
+Because everything lives in the TPM, the device is enrolled once. A re-flash or a re-provisioned data partition keeps the identity; only a TPM clear removes it.
+
+### Enrollment
+
+The device CA signs a device certificate only for a key that provably lives in the device's TPM:
+
+1. On the device, `securepi-tls-identity request <nonce> <dir>` creates the key if there is none and has the TPM certify it with the pinned attestation key (`TPM2_Certify`, see section 4). It writes a certificate request that carries the enrollment's nonce as its challenge password and is signed with the TPM key.
+2. Off the device, the enrollment checks the attestation key's signature over the certification, that the certified name is the name of this key, that the key's attributes make it non-exportable and TPM-generated, that the request carries the same public key and the fresh nonce, and only then signs the request with the device CA.
+3. `securepi-tls-identity install-cert <cert>` stores the certificate in the TPM. After a restart of `securepi-tls-identity.service` the services that need it can start.
+
+A device that is not enrolled boots normally: `securepi-tls-identity` reports that there is no certificate and the services that need it do not start.
+
+### Upload service and firewall
+
+`systemd-journal-upload` runs as its own user with the stock sandbox, plus access to the TPM device and nothing else from `/dev` (`DevicePolicy=closed`, `DeviceAllow=/dev/tpmrm0`). It is the only process allowed to reach the log server port (TCP 19532, cgroup set `log_uploaders`). When the server cannot be reached it retries about once a minute and keeps its position.
+
+### Log server
+
+The server needs a TLS terminator that requires client certificates from the device CA. `systemd-journal-remote` as built by some distributions cannot check client certificates (`--trust=` is "not available") and accepts any client, so the reference setup puts nginx in front of it (`ssl_verify_client on`, TLS 1.3, only `POST /upload`) and lets `systemd-journal-remote` listen on localhost only. nginx logs the certificate subject of every upload.
+
+**Current gaps:**
+
+- The local journal is the only buffer. If the server stays unreachable longer than the journal's size limit lasts (64 MB on a data partition of about 220 MB), the oldest entries that were not uploaded yet are lost on both sides. Nothing raises an alert when uploads stop.
+- Behind the TLS terminator all devices arrive from one address, so the server keeps one journal file for them; the certificate subject is in the terminator's log.
+- The device trusts the server certificate's chain to the configured CA, not a pinned server key.
+- The custom SELinux policy has no domain for `systemd-journal-upload`, only its systemd sandbox and the firewall limit it.
+
+## 16. Security alerts (optional)
+
+With `SECUREPI_ALERT = "1"` the device tells someone when something looks wrong, instead of only writing it to the journal. Every 5 minutes `securepi-alert` reads the journal entries written since its last run and sends one summary as an HTTPS POST to `SECUREPI_ALERT_URL`, for example an [ntfy](https://ntfy.sh) topic. When nothing was found, nothing is sent.
+
+| Watched | Example line in the alert |
+|---|---|
+| Failed SSH logins (unknown user, rejected password or key), with the source addresses | `3 failed SSH logins from 192.168.1.50 (3)` |
+| SELinux denials, with the most frequent program, permission and object class | `wpa_supplicant: sendto on unix_dgram_socket (1)` |
+| Services that failed | `service failed: demo-crash.service (exit-code)` |
+| Failed or refused updates (RAUC, update check, trial boot) | `update: install of 2.1 failed, not trying it again` |
+| Data partition not mounted, or fuller than `ALERT_DISK_PERCENT` (85) | `data partition 86% full` |
+| Every message of the services in `ALERT_IDENTIFIERS` | for services that only log when something is wrong |
+
+### Bookmark
+
+The position in the journal (a journalctl cursor) is kept on the data partition, so a reboot does not skip what happened just before it. It only moves on once the alert was delivered: while the server cannot be reached, the next run sends everything since the last delivered alert. Without a bookmark (first run) the check covers the current boot.
+
+### Heartbeat
+
+Alerts alone cannot report a device that is switched off, offline or whose alert service was stopped: nothing arrives, and that looks the same as a quiet day. With `SECUREPI_HEARTBEAT_URL` set, the alert check also calls that URL, a dead man's switch such as [healthchecks.io](https://healthchecks.io), and the watcher raises the alarm when the calls stop.
+
+| Call | When |
+|---|---|
+| `HEARTBEAT_URL` | After a run that did its job, at most once every `HEARTBEAT_MINUTES` (60) |
+| `HEARTBEAT_URL/fail` | At once, when an alert could not be delivered. The next good run reports the recovery at once |
+
+The heartbeat comes from the alert check itself, not from a separate service, so stopping the check also stops the heartbeat. Set the watcher's period to `HEARTBEAT_MINUTES` and its grace time to cover a reboot and short network outages (with 60 minutes, a period of 1 hour and a grace time of 1 hour: a silent device is reported after at most 2 hours).
+
+### Confinement
+
+| Control | What it prevents |
+|---|---|
+| Own system user, only extra access the `systemd-journal` group, no capabilities, systemd sandbox | A flaw in the parsing becoming root |
+| Own SELinux domain `securepi_alert_t`: journal files, the shell tools, `curl`, its bookmark, name lookups and HTTPS. It cannot list the data partition | A compromised alert service reading the other services' data |
+| Firewall set `alert_senders`: TCP 443 only, name lookups through the resolver stub | Using the alert service to reach anything else |
+| `curl` with the system CA certificates, `--proto =https`. BusyBox `wget` is not used: its TLS accepts self-signed, expired and wrong-host certificates | Alerts sent in clear text, read or dropped by a server that only pretends to be the alert server |
+| At most one alert per run, at most 3500 bytes. An alert that says the same as the last one, counts aside, is held back for an hour (`ALERT_REPEAT_MINUTES`) and then sent once with the total; anything new goes out at once | A flood of log lines, or a fault that repeats every few minutes, becoming a flood of notifications |
+
+### URL
+
+`SECUREPI_ALERT_URL` must start with `https://`. It is written to `/etc/securepi/alert.conf`, readable only by root and the service. With ntfy.sh, anyone who knows the topic name can read the alerts, so the name has to be as hard to guess as a password. A layer can leave `SECUREPI_ALERT_URL` empty and give `ALERT_URL` to the service another way, for example from a secret that is decrypted at boot, through a drop-in with `EnvironmentFile=`. `SECUREPI_HEARTBEAT_URL` follows the same rules and goes into the same file as `HEARTBEAT_URL`. Anyone who knows it can send heartbeats in the device's name.
+
+**Current gaps:**
+
+- Root on the device can stop the alert service or delete the journal before the next run. Alerts make an attack visible while it starts (failed logins, denials), not after an attacker has root.
+- Without `SECUREPI_HEARTBEAT_URL` a device that is switched off, crashed or cut off from the network sends nothing, and the absence of alerts looks the same as a quiet day.
+- The heartbeat carries no proof of where it comes from. Root on the device can read the URL, stop the alert check and send the heartbeats itself. The signed health reports (section 18) can only come from the device itself, but root on it can still have false values signed.
+- The alert text passes through the alert server (ntfy.sh in the example). It holds counts, unit names, user names and IP addresses, no secrets.
+- A service that is missing a policy rule causes the same denial on every run. It is reported once an hour until the rule is fixed.
+
+## 17. Incident response
+
+When the device may be compromised, the first reflex, a reboot, is the wrong one: running programs, open connections, `/tmp`, `/run` and the audit log live in RAM and are gone afterwards. `securepi-ir` is part of every image, for root only, and covers the first two steps on the running device: contain, then collect.
+
+| Command | What it does |
+|---|---|
+| `securepi-ir isolate <ipv4-address>` | Drops all network traffic except SSH from that address |
+| `securepi-ir isolate none` | Drops all network traffic, only the serial console is left |
+| `securepi-ir release` | Ends the isolation. A reboot does too |
+| `securepi-ir collect <nonce-hex>` | Saves the state of the device in one archive in RAM, signed by the TPM |
+
+### Isolation
+
+The rules are an nftables table of their own (`inet securepi_isolation`) that runs before the normal firewall. A packet has to pass both, so isolation can only take access away, and ending it only deletes that table. Connections that are already open are cut as well. DHCP stays allowed, otherwise the device would lose its address, and SSH with it, when the lease ends. Blocked outgoing packets are logged as `nft-isolated:`, which shows what still tries to get out.
+
+The address must have an SSH session open at that moment. A mistyped one is refused, because getting back in without the serial console would take a reboot. Alerts, updates and the heartbeat are cut off too, so the watcher reports the device as down. While isolated, `/run/securepi-ir/isolated` exists, and a unit that must pause meanwhile, for example a network watchdog, can check it with `ConditionPathExists=!`.
+
+### Evidence
+
+`collect` saves processes (with the SHA-256 of the program, also when its file was deleted), connections, the firewall ruleset, kernel messages, modules, mounts, units, the update status, file lists of the RAM disks and the data partition, the journal files and the audit log. Steps that fail are listed in `errors.txt`. Environment variables and the content of files outside the logs are left out because they hold secrets. The logs can still be confidential, so keep the archive private.
+
+`SHA256SUMS` lists every file. The TPM attestation key signs the PCR 8 value together with a hash over the nonce and that list, so a later change to the evidence shows, and the archive is tied to this device, to what it booted and to the nonce.
+
+### Runbook
+
+1. Do not reboot and do not switch the device off. Log in over SSH from a machine you trust, or use the serial console.
+2. Isolate the device: `sudo securepi-ir isolate <address of that machine>`.
+3. Create a nonce on that machine (`openssl rand -hex 16`), write it down and run `sudo securepi-ir collect <nonce>` on the device.
+4. Copy the archive off the device and compare its SHA-256 with the one printed:
+
+   ```bash
+   ssh securepi@<device> 'sudo sh -c "cat /run/securepi-ir/evidence-*.tar.gz"' > evidence.tar.gz
+   ```
+
+5. Check the archive with `tpm2-tools`. `ak.pem` is the attestation key stored when the device was enrolled, not one read from the device now:
+
+   ```bash
+   tar -xzf evidence.tar.gz && cd evidence-*/
+   sha256sum --quiet -c SHA256SUMS
+   cat nonce.txt    # must be your nonce
+   tpm2_checkquote -u ../ak.pem -m quote/quote.msg -s quote/quote.sig -f quote/quote.pcrs \
+       -g sha256 -q "$(cat nonce.txt SHA256SUMS | sha256sum | cut -d' ' -f1)"
+   ```
+
+6. Investigate on the copy: programs outside `/usr`, connections to unknown addresses, new files, logins and SELinux denials around the time of the first sign.
+7. Recover: install a signed image that fixes the way in, re-create the data partition if its content cannot be trusted, and replace every secret the device could read (Wi-Fi, SSH and service credentials, alert and heartbeat URLs). Isolation has to end for an update over the network, so close the way in first or re-flash.
+8. Write down what happened, how it was noticed and what would have stopped it earlier.
+
+**Current gaps:**
+
+- Root can delete the isolation table, and raw packet sockets do not pass through it. Against an intruder who is root, also cut the device off from outside, for example by blocking it in the router or the access point.
+- The quote proves that the archive was not changed after it was signed, not that its content is true. Root, or a changed kernel, can hide things from the tools that collect it.
+- SSH during isolation is IPv4 only.
+- Renewing the DHCP lease during isolation is allowed by the rules but was not tested on hardware. An isolation that outlasts the lease could lose SSH if it fails, the serial console keeps working.
+- Reloading the firewall service flushes all tables and ends the isolation as well.
+
+## 18. Signed health reports (optional)
+
+The heartbeat in section 16 only shows that someone who knows a URL is still calling it. With `SECUREPI_TELEMETRY = "1"` the device sends a health report every 10 minutes that a receiver can verify: which device sent it, what that device booted, and that the report is new and unchanged.
+
+### How a report works
+
+1. `securepi-telemetry` asks the receiver for a nonce (`GET /nonce`): a random number, valid once, for 60 seconds, for this device.
+2. It collects the values: version, boot ID, uptime, SELinux mode, firewall unit, failed units, fill level of the data partition, free memory and temperature. A value that cannot be read is sent as `unknown`, never as a good one.
+3. The TPM attestation key (section 4) signs PCR 8 and a SHA-256 over the nonce and the report.
+4. It sends the report and the quote (`POST /report`).
+
+Both requests use TLS 1.3 with client certificates. The client key is the TPM key of section 15, so the device is enrolled once for both features.
+
+### Receiver
+
+`tools/telemetry-server.py` is a reference receiver in one file (Python 3.10 and `tpm2-tools`). The common name of the client certificate selects the device:
+
+```
+devices/<common name>/ak.pem      attestation key, stored at enrollment
+devices/<common name>/pcr8.txt    accepted PCR 8 values, one per line
+```
+
+```bash
+ALERT_URL="https://ntfy.sh/<topic>" tools/telemetry-server.py \
+    --cert server.crt --key server.key --ca device-ca.crt --devices devices
+```
+
+It accepts a report only if `tpm2_checkquote` confirms the signature, the nonce and the report, the quote covers PCR 8 and no other PCR, and the value is in the device's list. It raises an alert when a report is rejected, a value is bad (SELinux not enforcing, firewall not active, failed units, data partition missing or fuller than 85%), or no valid report came for `--max-age` seconds (1800). Alerts are printed when the state changes, and posted to `ALERT_URL` if it is set.
+
+PCR 8 changes with every release. The value can be computed before the update is rolled out, from the SHA-256 of the new `boot.img` and the SHA-256 of two firmware properties of the device, `signed` and `version` in `/proc/device-tree/chosen/bootloader`, which only change with an EEPROM update:
+
+```bash
+python3 - <sha256 of boot.img> <sha256 of signed> <sha256 of version> <<'EOF'
+import hashlib, sys
+pcr = bytes(32)
+for digest in sys.argv[1:]:
+    pcr = hashlib.sha256(pcr + bytes.fromhex(digest)).digest()
+print(pcr.hex())
+EOF
+```
+
+Add the new value before the update and remove the old one afterwards. A device that falls back to a removed release is then reported.
+
+### Confinement
+
+| Control | What it prevents |
+|---|---|
+| Own system user, no capabilities, systemd sandbox, `/dev/tpmrm0` as the only device besides the standard ones | A flaw in the service becoming root |
+| Own SELinux domain `securepi_telemetry_t`: the TPM, the key file, the health values, unit status. It cannot start or stop units or look into the services' directories on the data partition | A compromised service reading other services' data |
+| Firewall set `telemetry_senders`: TCP 8443 only, name lookups through the resolver stub | Using the service to reach anything else |
+
+**Current gaps:**
+
+- The signature proves which device sent the report and what it booted, not that the values are true. Root on the running device can have the TPM sign any text. PCR 8 covers `boot.img` and, through the dm-verity root hash inside it, the root filesystem, not what happens in memory later.
+- `firewall=active` means that the ruleset was loaded at boot. Root can change the rules afterwards without changing this value.
+- Access to the TPM device is all or nothing: a compromised report service could also ask the TPM for other operations, for example to unseal the data partition's key, which is bound to PCR 8 only.
+- The receiver keeps its state in memory. After a restart a silent device is reported once `--max-age` has passed again.
 
 ## Attacks tested on hardware
 
@@ -640,6 +881,62 @@ Attacked first with stock OpenSSH (Yocto defaults, port 22 open), then with `SEC
 | Open 8 connections in a row from one address | 4 accepted, the rest dropped and logged as `nft-drop-in DPT=22` | Per-address rate limit |
 | Look for failed logins in the logs | Before: nothing, sshd could not write to `/dev/log`. After: `Invalid user admin from <address>` | SELinux logging rule |
 
+### Logging
+
+| Attack | Result on hardware | Control |
+|---|---|---|
+| Log an SSH login attempt as `hacker` and a message with `logger`, then reboot | Before: both gone after the reboot, and before that only in a separate syslog file the journal did not see. After: both in the journal of the previous boot (`journalctl -b -1`) | Persistent journal, one log |
+| Change one character of a sealed entry in a copy of the journal file | `File corruption detected`, `FAIL`, while the untouched copy passes | Forward Secure Sealing |
+
+### Remote logging
+
+Attacked first with plain syslog over UDP, then with the upload over mutual TLS.
+
+| Attack | Result on hardware | Control |
+|---|---|---|
+| Capture the traffic between device and log server | Before: `token=MY-SECRET-123` readable in `tcpdump`. After: only TLS records, the secret not in the capture, while the entries arrive on the server | TLS 1.3 |
+| Upload a forged entry in the device's name without a client certificate | Before: stored like a real line. After: `400 No required SSL certificate was sent`, nothing stored | Client certificate required |
+| Upload with a self-made certificate carrying the device's name | `400 The SSL certificate error` (`self-signed certificate`), nothing stored | Certificate must chain to the device CA |
+| Upload without a certificate to `systemd-journal-remote` directly, configured with `TrustedCertificateFile=` | Accepted (`HTTP 202`, "Certificate checking disabled") | None: why the TLS terminator is required |
+| As root on the device, delete the journal file that holds an intruder's trace | Gone on the device, kept on the server, together with the `sudo` command that deleted it | Upload as entries are written |
+| Use the TLS key file with OpenSSL but without the TPM | `Could not find private key`: the file holds only a blob the TPM has to load | Key created inside the TPM |
+
+### Security alerts
+
+| Attack | Result on hardware | Control |
+|---|---|---|
+| 3 SSH logins as `attacker` from another machine, a service that crashes, an SELinux denial | Before: only in the journal and audit log, nobody notified. After: one push within 5 minutes listing all three, with the attacker's address | `securepi-alert` |
+| Send HTTPS to servers with a self-signed, an expired and a wrong-host certificate | BusyBox `wget`: accepted all three. `curl`: refused all three (`SSL certificate problem`) | `curl` with the system CA certificates |
+| Reboot right after a service failed, before the next run | The failure arrives in the first alert after the reboot | Bookmark on the data partition |
+| As root, stop the alert timer, then 3 SSH logins as `attacker` | Before: no notification at all. After: the watcher reported the device as down once the period and grace time had passed without a heartbeat, and up again within a minute of the timer being started | Heartbeat sent by the alert check |
+
+### Incident response
+
+| Attack | Result on hardware | Control |
+|---|---|---|
+| Keep a download running from a service that is allowed out, then isolate the device | Before: the file keeps growing. After: not one more byte, and new connections from the same service time out and are logged as `nft-isolated:` | Isolation table before the normal firewall |
+| Connect to SSH over another address (IPv6) while the device is isolated for one IPv4 address | Before: port 22 open. During isolation: no answer, while new logins from the allowed address work. After `release`: open again | Isolation table |
+| Isolate with an address that has no SSH session | Refused, nothing changed | Check for an open session |
+| `isolate none` | SSH unreachable from everywhere until the isolation ended | Isolation table |
+| Change a collected log and its line in `SHA256SUMS` | `tpm2_checkquote` rejects the archive | TPM quote over the list |
+| Present an archive with another nonce | `tpm2_checkquote` rejects it | Nonce in the quote |
+
+### Signed health reports
+
+| Attack | Result on hardware | Control |
+|---|---|---|
+| Call the heartbeat URL of section 16 from another computer | Accepted, the watcher cannot tell it from the device | None, the reason for signed reports |
+| Connect to the receiver without a client certificate, or with one from another CA that carries the device's name | TLS handshake refused | Mutual TLS |
+| Send the same report twice, or an old report after asking for a new nonce | Rejected | Nonce valid once, part of the signed data |
+| Change `failed_units=3` to `failed_units=0` in a signed report | `tpm2_checkquote` rejects it | Hash of the report in the quote |
+| Have the TPM quote another PCR, alone or together with PCR 8 | Rejected | The receiver accepts PCR 8 alone |
+| Boot a release whose PCR 8 the receiver does not know | Rejected and reported as an unexpected boot state. Accepted once the value, computed from `boot.img`, was added | PCR 8 list |
+| Let a service fail | The next report names it, the receiver raises an alert and reports the recovery | Health values |
+| Stop the reports | Alert after `--max-age` seconds | Receiver |
+| Answer the device with a self-signed server certificate | The device sends nothing (`no nonce from the receiver`) | Receiver's certificate must chain to the configured CA |
+| Connect from the report service's cgroup to another server on port 443 | Dropped, logged as `nft-drop-out` | Firewall set |
+| Hold a connection to the receiver open without a handshake | Other devices are served without delay | Handshake in its own thread with a time limit |
+
 ### Penetration test of the whole device
 
 After the single controls above, the whole device was attacked the way an attacker would go about it: reconnaissance, the reachable service, the local network, a compromised service, then the binaries themselves.
@@ -682,7 +979,11 @@ After the single controls above, the whole device was attacked the way an attack
 | nftables deny-by-default firewall | Done |
 | Optional key-only SSH | Done |
 | Penetration test of the whole device | Done |
-| mTLS telemetry and remote logging | Planned |
+| Persistent, sealed journal | Done |
+| Remote logging over mutual TLS with a TPM-held key | Done |
+| Security alerts from the journal, with a heartbeat | Done |
+| Incident response: network isolation and signed evidence | Done |
+| Signed health reports over mutual TLS | Done |
 
 ## Hardware and host
 
@@ -783,6 +1084,48 @@ kas build kas.yml:ssh.yml
 
 The host key is created once the data partition is unlocked, so on a freshly flashed device SSH answers after `tpm-luks-provision` (see First boot). Then connect from the local network with `ssh securepi@<device address>`.
 
+### Optional remote logging
+
+Off by default. It needs a log server with a TLS terminator that requires client certificates (section 15), a device CA, and the TPM attestation key from section 4. Add to the kas overlay:
+
+```yaml
+local_conf_header:
+  log-upload: |
+    SECUREPI_LOG_UPLOAD = "1"
+    SECUREPI_LOG_UPLOAD_URL = "https://logs.example.org:19532"
+    SECUREPI_LOG_UPLOAD_CA = "/home/user/device-ca.crt"
+```
+
+Then enroll each device once (section 15): run `securepi-tls-identity request <nonce> <dir>` as root, check the certification against the pinned attestation key, sign the request with the device CA and store the certificate with `securepi-tls-identity install-cert`.
+
+### Optional security alerts
+
+Off by default. Add to the kas overlay, with an HTTPS URL that takes a plain text POST (here an ntfy.sh topic, subscribe to it in the ntfy app):
+
+```yaml
+local_conf_header:
+  alerts: |
+    SECUREPI_ALERT = "1"
+    SECUREPI_ALERT_URL = "https://ntfy.sh/<hard to guess topic name>"
+    SECUREPI_HEARTBEAT_URL = "https://hc-ping.com/<check uuid>"
+```
+
+The heartbeat URL is optional (section 16, Heartbeat).
+
+### Optional signed health reports
+
+Off by default. They need a receiver (section 18) and a device CA. The port is always 8443. Add to the kas overlay:
+
+```yaml
+local_conf_header:
+  telemetry: |
+    SECUREPI_TELEMETRY = "1"
+    SECUREPI_TELEMETRY_URL = "https://telemetry.example.org:8443"
+    SECUREPI_TELEMETRY_CA = "/home/user/device-ca.crt"
+```
+
+Then enroll each device once as for remote logging (section 15) and store its attestation key and PCR 8 value on the receiver.
+
 ### Flash
 
 ```bash
@@ -799,7 +1142,7 @@ The image has no Wi-Fi and, unless enabled, no SSH, so connect to the serial con
 tpm-luks-provision    # seals the LUKS key to this boot; wipes the data partition
 ```
 
-Run it again after every full re-flash.
+Run it again after every full re-flash. The first boot that then unlocks the data partition prints the journal verification key on the console: store it off the device (section 14).
 
 ## Repository layout
 
@@ -808,10 +1151,11 @@ kas.yml                       Upstream layers and branches used by the build
 yocto/layers/meta-securepi/   The SecurePi layer and distro
   conf/distro/securepi.conf     Distro policy: secure boot, dm-verity, SELinux, TPM, hardening flags
   recipes-bsp/                  TF-A armstub, U-Boot, FIT signing, signed boot.img and EEPROM, TPM overlay
-  recipes-connectivity/         Optional SSH: hardened sshd configuration, authorized keys, firewall rule
+  recipes-connectivity/         Optional SSH (hardened sshd, authorized keys, firewall rule), TPM-held TLS identity, log upload, signed health reports
   recipes-kernel/linux/         Kernel hardening fragment
-  recipes-core/                 Image, RAUC config, update bundle, slot switching, health check and update check, sysctl, busybox, banner
-  recipes-security/             OP-TEE, SELinux policy, measured boot, TPM-sealed LUKS, attestation, nftables firewall
+  recipes-core/                 Image, RAUC config, update bundle, slot switching, health check and update check, persistent journal, sysctl, busybox, banner
+  recipes-security/             OP-TEE, SELinux policy, measured boot, TPM-sealed LUKS, attestation, nftables firewall, security alerts, incident response
+tools/telemetry-server.py     Reference receiver for the signed health reports
 keys/                         Example public certificates; private keys are git-ignored
 ```
 

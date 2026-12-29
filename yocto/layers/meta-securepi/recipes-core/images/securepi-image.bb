@@ -149,6 +149,12 @@ IMAGE_INSTALL:append = " rauc securepi-update"
 # Deny-by-default firewall: no inbound connections, outbound only for named services
 IMAGE_INSTALL:append = " securepi-firewall"
 
+# The journal survives reboots on the encrypted data partition
+IMAGE_INSTALL:append = " securepi-journal"
+
+# Evidence collection for incident response
+IMAGE_INSTALL:append = " securepi-ir"
+
 # glib only recommends the MIME database, a desktop tool nothing here uses
 BAD_RECOMMENDATIONS += "shared-mime-info"
 
@@ -177,6 +183,13 @@ securepi_suid() {
     done
 }
 IMAGE_PREPROCESS_COMMAND:append = " securepi_suid; "
+
+# Optional log upload over mutual TLS (SECUREPI_LOG_UPLOAD)
+IMAGE_INSTALL:append = "${@' securepi-log-upload' if d.getVar('SECUREPI_LOG_UPLOAD') == '1' else ''}"
+# Optional signed health reports (SECUREPI_TELEMETRY)
+IMAGE_INSTALL:append = "${@' securepi-telemetry' if d.getVar('SECUREPI_TELEMETRY') == '1' else ''}"
+# Optional security alerts (SECUREPI_ALERT)
+IMAGE_INSTALL:append = "${@' securepi-alert' if d.getVar('SECUREPI_ALERT') == '1' else ''}"
 
 # Optional key-only SSH (SECUREPI_SSH in the distro configuration)
 IMAGE_INSTALL:append = "${@' securepi-ssh' if d.getVar('SECUREPI_SSH') == '1' else ''}"

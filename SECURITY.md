@@ -3,8 +3,9 @@
 SecurePi is a reference implementation of a hardened Linux stack for the
 Raspberry Pi 5 (secure boot, dm-verity, LUKS with a TPM-sealed key, SELinux,
 kernel hardening, OP-TEE, remote attestation, signed A/B updates, a
-deny-by-default firewall, optional key-only SSH). It is not a finished product.
-Read the notes below before you build anything you rely on.
+deny-by-default firewall, optional key-only SSH, a persistent sealed journal,
+optional remote logging over mutual TLS, optional security alerts, incident
+response tooling, optional signed health reports). It is not a finished product. Read the notes below before you build anything you rely on.
 
 ## Reporting a vulnerability
 
@@ -38,8 +39,8 @@ practice on a board you can afford to lose before enabling OTP locking.
 ## Scope
 
 Features marked Done in the README are implemented and were tested on hardware.
-Features marked In progress or Planned (mTLS telemetry and remote logging) are
-not implemented and give no protection.
+Features marked In progress or Planned are not implemented and give no
+protection.
 The README also lists the known gaps in the current image, for example that the
 kernel still allows `setenforce 0` and does not yet refuse unsigned modules, and
 that OP-TEE on the Pi 5 has no hardware memory isolation and no hardware unique
@@ -52,4 +53,16 @@ remove it (`nft flush ruleset`) or borrow an allowed service's cgroup, and root
 or an allowed service can still tunnel data out through DNS queries. Optional
 SSH logs users into the same unconfined domain as the console. DNS servers come
 from DHCPv4, which is not authenticated, so a rogue DHCP server on the local
-network can still set them.
+network can still set them. The journal is persistent and sealed, but root can
+still delete it, and `journalctl --verify` can report false failures for files
+that span a journald restart. The remote log server must check client
+certificates itself or behind a TLS terminator: some builds of
+systemd-journal-remote cannot, and accept any client. Security alerts stop
+when root stops the service or the device goes offline. The optional heartbeat
+reports that silence, but it is not signed, so root on the device can send
+heartbeats in its place. The incident response tool runs on the device it
+examines: root can end the network isolation and can hide things from the
+evidence collection, whose TPM signature only shows that the archive was not
+changed afterwards. In the same way a signed health report proves the device
+and what it booted, not that its values are true: root on the running device
+can have the TPM sign any text.

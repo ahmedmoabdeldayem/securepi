@@ -1,4 +1,4 @@
-module securepi 1.29.0;
+module securepi 1.33.0;
 
 require {
     type kernel_t;
@@ -551,3 +551,232 @@ allow sshd_t syslogd_t:unix_dgram_socket sendto;
 
 # pam_keyinit gives the session its own keyring, linked into the user's
 allow sshd_t unconfined_t:key link;
+
+########################################
+# Persistent journal: securepi-journal.service bind-mounts the journal
+# directory of the data partition onto /var/log/journal, and the device's
+# machine ID onto /etc/machine-id (journald reads it when it starts).
+########################################
+require {
+    type mount_t;
+    type systemd_journal_t;
+    type etc_runtime_t;
+    class dir mounton;
+    class file mounton;
+}
+
+allow mount_t systemd_journal_t:dir mounton;
+allow mount_t etc_runtime_t:file mounton;
+
+# journalctl --setup-keys writes the sealing key below /var/log/journal (a
+# symlink into /var/volatile) for the machine ID it reads from /etc/machine-id
+require {
+    type systemd_journal_init_t;
+    type var_log_t;
+    class lnk_file read;
+    class file { open read getattr };
+}
+
+allow systemd_journal_init_t var_log_t:lnk_file read;
+allow systemd_journal_init_t etc_runtime_t:file { open read getattr };
+
+########################################
+# Security alerts (optional, SECUREPI_ALERT): securepi-alert, run by its timer
+# as the user securepi-alert. It reads the journal with journalctl (no domain
+# change), filters it with the shell tools and posts a summary with curl.
+# The firewall (alert.nft) limits it to HTTPS.
+########################################
+require {
+    type bin_t;
+    type tmp_t;
+    type fs_t;
+    type sysctl_kernel_t;
+    type systemd_journalctl_exec_t;
+    type net_conf_t;
+    type systemd_resolved_runtime_t;
+    class process2 nnp_transition;
+    class process getsched;
+    class tcp_socket shutdown;
+    class udp_socket { create connect getattr setopt read write };
+    class unix_dgram_socket getopt;
+    class file { execute execute_no_trans rename setattr };
+    class dir { rmdir };
+    class fifo_file ioctl;
+    type security_t;
+    type selinux_config_t;
+}
+
+type securepi_alert_t;
+type securepi_alert_exec_t;
+type securepi_alert_state_t;
+typeattribute securepi_alert_t domain;
+typeattribute securepi_alert_t daemon;
+typeattribute securepi_alert_exec_t file_type, exec_type;
+typeattribute securepi_alert_state_t file_type;
+role system_r types securepi_alert_t;
+
+# Entry: systemd runs the script, the shell then reads it. NoNewPrivileges=yes
+# in the unit: the kernel only lets a no_new_privs process change domain if
+# the policy allows it explicitly.
+allow securepi_alert_t securepi_alert_exec_t:file { entrypoint read open getattr execute map ioctl };
+allow init_t securepi_alert_exec_t:file { execute read open getattr };
+allow init_t securepi_alert_t:process transition;
+allow init_t securepi_alert_t:process2 nnp_transition;
+type_transition init_t securepi_alert_exec_t:process securepi_alert_t;
+allow securepi_alert_t init_t:fd use;
+
+# The shell tools and curl run inside the domain, no transition. sort asks
+# for its scheduling policy.
+allow securepi_alert_t shell_exec_t:file { read open getattr execute map };
+allow securepi_alert_t self:fifo_file { read write getattr ioctl };
+allow securepi_alert_t self:process getsched;
+allow securepi_alert_t bin_t:dir search;
+allow securepi_alert_t bin_t:lnk_file read;
+allow securepi_alert_t bin_t:file { read open getattr execute execute_no_trans map };
+
+# Reading the journal: journalctl itself, the journal files (a bind mount of
+# the data partition behind the /var/log symlink), the machine and boot IDs.
+# It checks which file system the journal is on, and sends its own warnings
+# to the journal socket.
+allow securepi_alert_t systemd_journalctl_exec_t:file { read open getattr execute execute_no_trans map };
+allow securepi_alert_t var_log_t:dir search;
+allow securepi_alert_t var_log_t:lnk_file read;
+allow securepi_alert_t systemd_journal_t:dir { search getattr open read };
+allow securepi_alert_t systemd_journal_t:file { read open getattr map };
+allow securepi_alert_t etc_runtime_t:file { read open getattr };
+allow securepi_alert_t sysctl_kernel_t:dir search;
+allow securepi_alert_t sysctl_kernel_t:file { read open getattr };
+allow securepi_alert_t { fs_t tmpfs_t }:filesystem getattr;
+# Like every SELinux-aware program, journalctl first checks whether SELinux is
+# on. Its terminal check on the cursor file is refused without a log line.
+allow securepi_alert_t security_t:filesystem getattr;
+allow securepi_alert_t proc_t:file { read open getattr };
+allow securepi_alert_t selinux_config_t:dir search;
+dontaudit securepi_alert_t tmp_t:file ioctl;
+allow securepi_alert_t self:unix_dgram_socket { create connect getopt setopt write };
+allow securepi_alert_t devlog_t:sock_file write;
+allow securepi_alert_t syslogd_runtime_t:dir search;
+allow securepi_alert_t syslogd_t:unix_dgram_socket sendto;
+
+# Its scratch files (PrivateTmp) and the bookmark. The top of the data
+# partition has no label, it is only passed through.
+allow securepi_alert_t tmp_t:dir { search getattr open read write add_name remove_name create rmdir };
+allow securepi_alert_t tmp_t:file { create getattr open read write append rename setattr unlink };
+allow securepi_alert_t unlabeled_t:dir search;
+allow securepi_alert_t securepi_alert_state_t:dir { search getattr open read write add_name remove_name };
+allow securepi_alert_t securepi_alert_state_t:file { create getattr open read write ioctl unlink };
+
+# The alert: name lookup through the resolver stub, then HTTPS with the
+# system's CA certificates
+allow securepi_alert_t etc_t:file { read open getattr };
+allow securepi_alert_t etc_t:lnk_file read;
+allow securepi_alert_t net_conf_t:file { read open getattr };
+allow securepi_alert_t systemd_resolved_runtime_t:dir search;
+allow securepi_alert_t systemd_resolved_runtime_t:file { read open getattr };
+allow securepi_alert_t cert_t:dir search;
+allow securepi_alert_t cert_t:file { read open getattr };
+allow securepi_alert_t self:udp_socket { create connect getattr setopt read write };
+allow securepi_alert_t self:tcp_socket { create connect getattr getopt setopt read write shutdown };
+allow securepi_alert_t http_port_t:tcp_socket name_connect;
+
+########################################
+# Signed health reports (optional, SECUREPI_TELEMETRY): securepi-telemetry, run
+# by its timer as the user securepi-telemetry. It reads the health values, has
+# the TPM sign them and posts the report with curl, whose client key is in the
+# TPM as well. The firewall (telemetry.nft) limits it to the receiver's port.
+########################################
+require {
+    type tpm_device_t;
+    type init_t;
+    type systemd_unit_t;
+    type locale_t;
+    class chr_file { open read write getattr ioctl };
+    class system status;
+    class service status;
+}
+
+type securepi_telemetry_t;
+type securepi_telemetry_exec_t;
+type securepi_tls_key_t;
+typeattribute securepi_telemetry_t domain;
+typeattribute securepi_telemetry_t daemon;
+typeattribute securepi_telemetry_exec_t file_type, exec_type;
+typeattribute securepi_tls_key_t file_type;
+role system_r types securepi_telemetry_t;
+
+# Entry, as for the alerts above
+allow securepi_telemetry_t securepi_telemetry_exec_t:file { entrypoint read open getattr execute map ioctl };
+allow init_t securepi_telemetry_exec_t:file { execute read open getattr };
+allow init_t securepi_telemetry_t:process transition;
+allow init_t securepi_telemetry_t:process2 nnp_transition;
+type_transition init_t securepi_telemetry_exec_t:process securepi_telemetry_t;
+allow securepi_telemetry_t init_t:fd use;
+
+# The shell tools, curl and tpm2-tools run inside the domain, no transition
+allow securepi_telemetry_t shell_exec_t:file { read open getattr execute map };
+allow securepi_telemetry_t self:fifo_file { read write getattr ioctl };
+allow securepi_telemetry_t bin_t:dir search;
+allow securepi_telemetry_t bin_t:lnk_file read;
+allow securepi_telemetry_t bin_t:file { read open getattr execute execute_no_trans map };
+
+# The TPM, for the quote and the TLS signature, and the key file that only
+# this TPM can use
+allow securepi_telemetry_t tpm_device_t:chr_file { open read write getattr ioctl };
+allow securepi_telemetry_t securepi_tls_key_t:dir search;
+allow securepi_telemetry_t securepi_tls_key_t:file { read open getattr };
+
+# Scratch files (PrivateTmp). The terminal check of systemctl on its output
+# file is refused without a log line.
+dontaudit securepi_telemetry_t tmp_t:file ioctl;
+allow securepi_telemetry_t tmp_t:dir { search getattr open read write add_name remove_name create rmdir };
+allow securepi_telemetry_t tmp_t:file { create getattr open read write append unlink };
+
+# The receiver: name lookup through the resolver stub, then mutual TLS
+allow securepi_telemetry_t etc_t:file { read open getattr };
+allow securepi_telemetry_t etc_t:lnk_file read;
+allow securepi_telemetry_t cert_t:dir search;
+allow securepi_telemetry_t cert_t:file { read open getattr };
+allow securepi_telemetry_t net_conf_t:file { read open getattr };
+allow securepi_telemetry_t systemd_resolved_runtime_t:dir search;
+allow securepi_telemetry_t systemd_resolved_runtime_t:file { read open getattr };
+allow securepi_telemetry_t self:udp_socket { create connect getattr setopt read write };
+allow securepi_telemetry_t self:tcp_socket { create connect getattr getopt setopt read write shutdown };
+allow securepi_telemetry_t http_port_t:tcp_socket name_connect;
+
+# The health values: boot ID, uptime, memory, mounts, SELinux mode,
+# temperature, and how full the data partition is. Its top directory has no
+# label, only its size is read.
+allow securepi_telemetry_t proc_t:file { read open getattr };
+allow securepi_telemetry_t etc_runtime_t:file { read open getattr };
+allow securepi_telemetry_t sysctl_kernel_t:dir search;
+allow securepi_telemetry_t sysctl_kernel_t:file { read open getattr };
+allow securepi_telemetry_t security_t:dir search;
+allow securepi_telemetry_t security_t:file { read open getattr };
+allow securepi_telemetry_t sysfs_t:dir search;
+allow securepi_telemetry_t sysfs_t:file { read open getattr };
+allow securepi_telemetry_t sysfs_t:lnk_file read;
+allow securepi_telemetry_t unlabeled_t:dir { open read search getattr };
+allow securepi_telemetry_t { fs_t tmpfs_t proc_t security_t }:filesystem getattr;
+allow securepi_telemetry_t locale_t:dir search;
+
+# Failed units and the firewall unit from systemd over D-Bus, status only: it
+# may not start, stop or reload anything
+allow securepi_telemetry_t selinux_config_t:dir search;
+allow securepi_telemetry_t init_t:dir search;
+allow securepi_telemetry_t init_t:file read;
+allow securepi_telemetry_t init_t:lnk_file read;
+allow securepi_telemetry_t system_dbusd_runtime_t:dir search;
+allow securepi_telemetry_t system_dbusd_runtime_t:sock_file write;
+allow securepi_telemetry_t system_dbusd_t:unix_stream_socket connectto;
+allow securepi_telemetry_t system_dbusd_t:dbus send_msg;
+allow securepi_telemetry_t init_t:dbus send_msg;
+allow init_t securepi_telemetry_t:dbus send_msg;
+allow securepi_telemetry_t init_t:system status;
+allow securepi_telemetry_t systemd_unit_t:service status;
+
+# Messages of systemctl
+allow securepi_telemetry_t self:unix_dgram_socket { create connect getopt setopt write };
+allow securepi_telemetry_t devlog_t:sock_file write;
+allow securepi_telemetry_t syslogd_runtime_t:dir search;
+allow securepi_telemetry_t syslogd_t:unix_dgram_socket sendto;
+allow syslogd_t securepi_telemetry_t:process signull;

@@ -1,0 +1,147 @@
+#!/bin/sh
+# Security alerts, run every 5 minutes by its timer. Reads the journal
+# entries written since the last run, picks out signs of an attack or a fault
+# and sends one summary as a plain text HTTPS POST to ALERT_URL (for example
+# an ntfy.sh topic). Nothing is sent when nothing was found.
+#
+# Watched: failed SSH logins, SELinux denials, failed services, failed
+# updates, a nearly full or missing data partition, and every message of the
+# services named in ALERT_IDENTIFIERS (space separated).
+#
+# The bookmark (journal cursor) only moves on once the alert was delivered,
+# so while the server cannot be reached nothing is lost: the next run sends
+# everything since the last delivered alert.
+#
+# An alert that says the same as the last one (counts aside) is held back
+# for ALERT_REPEAT_MINUTES (60), so a fault that repeats every few minutes
+# gives one alert an hour with the total, not one every run. Anything new is
+# sent at once.
+#
+# With HEARTBEAT_URL set, a run that did its job calls that URL (a dead man's
+# switch such as healthchecks.io), at most once every HEARTBEAT_MINUTES (60),
+# and a run that could not deliver an alert calls HEARTBEAT_URL/fail at once.
+# The watcher raises the alarm
+# when the calls stop: device off, offline, or this check stopped. The
+# heartbeat comes from the check itself on purpose, so stopping the check
+# also stops the heartbeat.
+set -u
+
+DATA=/run/securedata
+DISK_LIMIT=${ALERT_DISK_PERCENT:-85}
+REPEAT=$(( ${ALERT_REPEAT_MINUTES:-60} * 60 ))
+BEAT=$(( ${HEARTBEAT_MINUTES:-60} * 60 ))
+[ -n "${ALERT_URL:-}" ] || { echo "no ALERT_URL set, alerts are off"; exit 0; }
+
+# The bookmark lives on the data partition, so a reboot does not skip what
+# happened just before it. Without the partition it lasts until the next boot.
+STATE=$DATA/alert
+[ -w "$STATE" ] || STATE=$RUNTIME_DIRECTORY
+
+# $1: "" after a good run, "/fail" when the alert could not be sent.
+# $2: a short note the watcher shows with the call.
+heartbeat() {
+    [ -n "${HEARTBEAT_URL:-}" ] || return 0
+    BEAT_TIME=$(date +%s)
+    read -r LAST_BEAT 2>/dev/null < "$STATE/last-heartbeat" || LAST_BEAT=0
+    [ -n "$1" ] || [ $(( BEAT_TIME - LAST_BEAT )) -ge "$BEAT" ] || return 0
+    if curl -sS --fail --proto =https --max-time 10 --retry 2 \
+            --data-binary "$2" "$HEARTBEAT_URL$1" > /dev/null; then
+        # After a failure the next good run reports the recovery at once
+        if [ -n "$1" ]; then rm -f "$STATE/last-heartbeat"; else echo "$BEAT_TIME" > "$STATE/last-heartbeat"; fi
+    else
+        echo "could not send the heartbeat" >&2
+    fi
+}
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+MSG=$TMP/msg
+: > "$MSG"
+
+# Everything since the bookmark, or this whole boot without one. The output
+# without time stamp and host name reads "<identifier>[<pid>]: <message>".
+cat "$STATE/cursor" > "$TMP/cursor" 2>/dev/null
+FROM=
+[ -s "$TMP/cursor" ] || FROM=-b
+journalctl -q --no-pager -o short-iso $FROM --cursor-file="$TMP/cursor" |
+    cut -d' ' -f3- | grep -v '^securepi-alert\[' > "$TMP/log"
+
+# Failed SSH logins: unknown users, rejected passwords or keys
+grep -E '^sshd(-session)?\[[0-9]+\]: (Invalid user|Failed [a-z-]+ for|Connection closed by authenticating user)' \
+    "$TMP/log" > "$TMP/ssh"
+if [ -s "$TMP/ssh" ]; then
+    FROM_IPS=$(grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}|[0-9a-f]+(:[0-9a-f]*){2,}' "$TMP/ssh" |
+        sort | uniq -c | sort -rn | head -n 3 | awk '{ printf "%s%s (%s)", s, $2, $1; s = ", " }')
+    N=$(( $(wc -l < "$TMP/ssh") ))
+    echo "$N failed SSH login$([ "$N" = 1 ] || echo s) from $FROM_IPS" >> "$MSG"
+fi
+
+# SELinux denials, with the most frequent program and object class
+grep -E 'avc: +denied' "$TMP/log" > "$TMP/avc"
+if [ -s "$TMP/avc" ]; then
+    TOP=$(sed -n 's/.*denied *{ \([^}]*\)}.* comm="\([^"]*\)".* tclass=\([a-z_]*\).*/\2: \1on \3/p' "$TMP/avc" |
+        sort | uniq -c | sort -rn | head -n 3 | sed 's/^ *\([0-9]*\) \(.*\)/\2 (\1)/')
+    N=$(( $(wc -l < "$TMP/avc") ))
+    echo "$N SELinux denial$([ "$N" = 1 ] || echo s):" >> "$MSG"
+    echo "$TOP" | sed 's/^/  /' >> "$MSG"
+fi
+
+# Services that failed (this check itself excluded, a send failure is retried)
+sed -n "s/^systemd\[1\]: \([^ ]*\): Failed with result '\([^']*\)'.*/\1 (\2)/p" "$TMP/log" |
+    grep -v '^securepi-alert\.service' | sort | uniq -c |
+    awk '{ printf "service failed: %s %s%s\n", $2, $3, ($1 > 1 ? " x" $1 : "") }' >> "$MSG"
+
+# Failed or refused updates
+grep -iE '^(rauc|securepi-update-check|securepi-boot-check|securepi-trial-timeout)\[[0-9]+\]: .*(fail|refus|reject)' \
+    "$TMP/log" | head -n 3 | sed 's/^[^:]*: /update: /' >> "$MSG"
+
+# Messages of services that should alert on every line
+for ID in ${ALERT_IDENTIFIERS:-}; do
+    grep -F "$ID[" "$TMP/log" | grep "^$ID\[" | tail -n 3 | sed 's/^[^:]*: /'"$ID"': /' >> "$MSG"
+done
+
+# The data partition: missing (LUKS not unlocked) or nearly full. Reported
+# once, again only after it was fine in between.
+if ! grep -q " $DATA " /proc/mounts; then
+    [ -e "$RUNTIME_DIRECTORY/no-data" ] || {
+        echo "data partition $DATA is not mounted" >> "$MSG"; echo "$RUNTIME_DIRECTORY/no-data" >> "$TMP/flags"; }
+else
+    # On the service's own directory: same file system, and the policy does
+    # not have to let it read the partition's top directory
+    USED=$(df -P "$DATA/alert" | awk 'NR == 2 { sub("%", "", $5); print $5 }')
+    if [ "${USED:-0}" -ge "$DISK_LIMIT" ]; then
+        [ -e "$STATE/disk-full" ] || {
+            echo "data partition $USED% full" >> "$MSG"; echo "$STATE/disk-full" >> "$TMP/flags"; }
+    else
+        rm -f "$STATE/disk-full"
+    fi
+fi
+
+if [ -s "$MSG" ]; then
+    # Same alert as last time, counts aside, and not long ago: wait, and keep
+    # the bookmark, so the alert that goes out later carries the total
+    SIG=$(sed -e 's/^\( *\)[0-9]* /\1/' -e 's/([0-9]*)/()/g' -e 's/ x[0-9]*$//' -e 's/[0-9]*%/%/' "$MSG" |
+        md5sum | cut -d' ' -f1)
+    NOW=$(date +%s)
+    read -r LAST_TIME LAST_SIG 2>/dev/null < "$STATE/last-alert" || LAST_TIME=0
+    if [ "$SIG" = "${LAST_SIG:-}" ] && [ $(( NOW - LAST_TIME )) -lt "$REPEAT" ]; then
+        echo "same alert as $(date -d "@$LAST_TIME" +%H:%M), held back until $(date -d "@$(( LAST_TIME + REPEAT ))" +%H:%M)"
+        heartbeat "" "alert held back"
+        exit 0
+    fi
+    # https only: the URL often carries a secret (an ntfy topic) and the
+    # alerts must come from this device unaltered
+    if ! head -c 3500 "$MSG" | curl -sS --fail --proto =https --max-time 20 \
+            -H "Title: $(uname -n): security alert" \
+            -H "Priority: high" -H "Tags: warning" \
+            --data-binary @- "$ALERT_URL" > /dev/null; then
+        echo "could not send the alert, trying again next run" >&2
+        heartbeat /fail "could not send an alert to ALERT_URL"
+        exit 1
+    fi
+    echo "alert sent: $(tr '\n' ';' < "$MSG" | cut -c1-200)"
+    echo "$NOW $SIG" > "$STATE/last-alert"
+    [ -s "$TMP/flags" ] && xargs touch < "$TMP/flags"
+fi
+cat "$TMP/cursor" > "$STATE/cursor"
+heartbeat "" "checked"
