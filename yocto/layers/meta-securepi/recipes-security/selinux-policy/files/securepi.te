@@ -725,7 +725,9 @@ allow securepi_telemetry_t tpm_device_t:chr_file { open read write getattr ioctl
 allow securepi_telemetry_t securepi_tls_key_t:dir search;
 allow securepi_telemetry_t securepi_tls_key_t:file { read open getattr };
 
-# Scratch files (PrivateTmp)
+# Scratch files (PrivateTmp). The terminal check of systemctl on its output
+# file is refused without a log line.
+dontaudit securepi_telemetry_t tmp_t:file ioctl;
 allow securepi_telemetry_t tmp_t:dir { search getattr open read write add_name remove_name create rmdir };
 allow securepi_telemetry_t tmp_t:file { create getattr open read write append unlink };
 
