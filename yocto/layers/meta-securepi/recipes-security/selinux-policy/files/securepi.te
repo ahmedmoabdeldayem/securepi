@@ -602,6 +602,8 @@ require {
     class file { execute execute_no_trans rename setattr };
     class dir { rmdir };
     class fifo_file ioctl;
+    type security_t;
+    type selinux_config_t;
 }
 
 type securepi_alert_t;
@@ -645,6 +647,12 @@ allow securepi_alert_t etc_runtime_t:file { read open getattr };
 allow securepi_alert_t sysctl_kernel_t:dir search;
 allow securepi_alert_t sysctl_kernel_t:file { read open getattr };
 allow securepi_alert_t { fs_t tmpfs_t }:filesystem getattr;
+# Like every SELinux-aware program, journalctl first checks whether SELinux is
+# on. Its terminal check on the cursor file is refused without a log line.
+allow securepi_alert_t security_t:filesystem getattr;
+allow securepi_alert_t proc_t:file { read open getattr };
+allow securepi_alert_t selinux_config_t:dir search;
+dontaudit securepi_alert_t tmp_t:file ioctl;
 allow securepi_alert_t self:unix_dgram_socket { create connect getopt setopt write };
 allow securepi_alert_t devlog_t:sock_file write;
 allow securepi_alert_t syslogd_runtime_t:dir search;
