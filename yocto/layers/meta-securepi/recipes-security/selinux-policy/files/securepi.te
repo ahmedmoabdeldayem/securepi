@@ -688,6 +688,8 @@ allow securepi_alert_t http_port_t:tcp_socket name_connect;
 require {
     type tpm_device_t;
     type init_t;
+    type systemd_unit_t;
+    type locale_t;
     class chr_file { open read write getattr ioctl };
     class system status;
     class service status;
@@ -701,7 +703,6 @@ typeattribute securepi_telemetry_t daemon;
 typeattribute securepi_telemetry_exec_t file_type, exec_type;
 typeattribute securepi_tls_key_t file_type;
 role system_r types securepi_telemetry_t;
-permissive securepi_telemetry_t;
 
 # Entry, as for the alerts above
 allow securepi_telemetry_t securepi_telemetry_exec_t:file { entrypoint read open getattr execute map ioctl };
@@ -739,3 +740,41 @@ allow securepi_telemetry_t systemd_resolved_runtime_t:file { read open getattr }
 allow securepi_telemetry_t self:udp_socket { create connect getattr setopt read write };
 allow securepi_telemetry_t self:tcp_socket { create connect getattr getopt setopt read write shutdown };
 allow securepi_telemetry_t http_port_t:tcp_socket name_connect;
+
+# The health values: boot ID, uptime, memory, mounts, SELinux mode,
+# temperature, and how full the data partition is. Its top directory has no
+# label, only its size is read.
+allow securepi_telemetry_t proc_t:file { read open getattr };
+allow securepi_telemetry_t etc_runtime_t:file { read open getattr };
+allow securepi_telemetry_t sysctl_kernel_t:dir search;
+allow securepi_telemetry_t sysctl_kernel_t:file { read open getattr };
+allow securepi_telemetry_t security_t:dir search;
+allow securepi_telemetry_t security_t:file { read open getattr };
+allow securepi_telemetry_t sysfs_t:dir search;
+allow securepi_telemetry_t sysfs_t:file { read open getattr };
+allow securepi_telemetry_t sysfs_t:lnk_file read;
+allow securepi_telemetry_t unlabeled_t:dir { open read search getattr };
+allow securepi_telemetry_t { fs_t tmpfs_t proc_t security_t }:filesystem getattr;
+allow securepi_telemetry_t locale_t:dir search;
+
+# Failed units and the firewall unit from systemd over D-Bus, status only: it
+# may not start, stop or reload anything
+allow securepi_telemetry_t selinux_config_t:dir search;
+allow securepi_telemetry_t init_t:dir search;
+allow securepi_telemetry_t init_t:file read;
+allow securepi_telemetry_t init_t:lnk_file read;
+allow securepi_telemetry_t system_dbusd_runtime_t:dir search;
+allow securepi_telemetry_t system_dbusd_runtime_t:sock_file write;
+allow securepi_telemetry_t system_dbusd_t:unix_stream_socket connectto;
+allow securepi_telemetry_t system_dbusd_t:dbus send_msg;
+allow securepi_telemetry_t init_t:dbus send_msg;
+allow init_t securepi_telemetry_t:dbus send_msg;
+allow securepi_telemetry_t init_t:system status;
+allow securepi_telemetry_t systemd_unit_t:service status;
+
+# Messages of systemctl
+allow securepi_telemetry_t self:unix_dgram_socket { create connect getopt setopt write };
+allow securepi_telemetry_t devlog_t:sock_file write;
+allow securepi_telemetry_t syslogd_runtime_t:dir search;
+allow securepi_telemetry_t syslogd_t:unix_dgram_socket sendto;
+allow syslogd_t securepi_telemetry_t:process signull;
