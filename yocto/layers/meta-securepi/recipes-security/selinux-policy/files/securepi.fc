@@ -38,3 +38,7 @@
 # SSH host keys on the data partition (optional SSH)
 /run/securedata/ssh             -d      system_u:object_r:securepi_ssh_keydir_t:s0
 /run/securedata/ssh/.*          --      system_u:object_r:sshd_key_t:s0
+# Security alerts (optional), and their bookmark in the journal
+/usr/lib/securepi/securepi-alert        --      system_u:object_r:securepi_alert_exec_t:s0
+/run/securedata/alert(/.*)?                     system_u:object_r:securepi_alert_state_t:s0
+/run/securepi-alert(/.*)?                       system_u:object_r:securepi_alert_state_t:s0

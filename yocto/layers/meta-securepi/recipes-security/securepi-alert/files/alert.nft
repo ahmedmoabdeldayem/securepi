@@ -1,0 +1,3 @@
+# Security alerts reach the alert server over HTTPS and nothing else
+add set inet securepi alert_senders { typeof socket cgroupv2 level 2; }
+add rule inet securepi output_extra socket cgroupv2 level 2 @alert_senders tcp dport 443 accept

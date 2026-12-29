@@ -183,6 +183,8 @@ IMAGE_PREPROCESS_COMMAND:append = " securepi_suid; "
 
 # Optional log upload over mutual TLS (SECUREPI_LOG_UPLOAD)
 IMAGE_INSTALL:append = "${@' securepi-log-upload' if d.getVar('SECUREPI_LOG_UPLOAD') == '1' else ''}"
+# Optional security alerts (SECUREPI_ALERT)
+IMAGE_INSTALL:append = "${@' securepi-alert' if d.getVar('SECUREPI_ALERT') == '1' else ''}"
 
 # Optional key-only SSH (SECUREPI_SSH in the distro configuration)
 IMAGE_INSTALL:append = "${@' securepi-ssh' if d.getVar('SECUREPI_SSH') == '1' else ''}"

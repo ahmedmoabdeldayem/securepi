@@ -1,0 +1,41 @@
+[Unit]
+Description=Push security alerts from the journal
+Wants=network-online.target
+After=network-online.target tpm-luks-unlock.service
+
+[Service]
+Type=oneshot
+# The bookmark directory on the data partition, created and labelled here
+# for the service user (its ID can change between releases)
+ExecStartPre=+-/bin/sh -c 'grep -q " /run/securedata " /proc/mounts && mkdir -p /run/securedata/alert && chown -R securepi-alert:securepi-alert /run/securedata/alert && chmod 0700 /run/securedata/alert && restorecon -R /run/securedata/alert'
+ExecStart=/usr/lib/securepi/securepi-alert
+EnvironmentFile=-/etc/securepi/alert.conf
+User=securepi-alert
+Group=securepi-alert
+# Reading the journal is all the extra access it gets
+SupplementaryGroups=systemd-journal
+RuntimeDirectory=securepi-alert
+RuntimeDirectoryPreserve=yes
+# HTTPS and name lookups only (alert.nft)
+NFTSet=cgroup:inet:securepi:alert_senders cgroup:inet:securepi:dns_clients
+
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=-/run/securedata/alert
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

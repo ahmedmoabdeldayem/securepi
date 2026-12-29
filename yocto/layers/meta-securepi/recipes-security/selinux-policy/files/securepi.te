@@ -1,4 +1,4 @@
-module securepi 1.32.0;
+module securepi 1.33.0;
 
 require {
     type kernel_t;
@@ -579,3 +579,33 @@ require {
 
 allow systemd_journal_init_t var_log_t:lnk_file read;
 allow systemd_journal_init_t etc_runtime_t:file { open read getattr };
+
+########################################
+# Security alerts (optional, SECUREPI_ALERT): securepi-alert, run by its timer
+# as the user securepi-alert. It reads the journal with journalctl (no domain
+# change), filters it with the shell tools and posts a summary with curl.
+# The firewall (alert.nft) limits it to HTTPS.
+########################################
+require {
+    class process2 nnp_transition;
+}
+
+type securepi_alert_t;
+type securepi_alert_exec_t;
+type securepi_alert_state_t;
+typeattribute securepi_alert_t domain;
+typeattribute securepi_alert_t daemon;
+typeattribute securepi_alert_exec_t file_type, exec_type;
+typeattribute securepi_alert_state_t file_type;
+role system_r types securepi_alert_t;
+permissive securepi_alert_t;
+
+# Entry: systemd runs the script, the shell then reads it. NoNewPrivileges=yes
+# in the unit: the kernel only lets a no_new_privs process change domain if
+# the policy allows it explicitly.
+allow securepi_alert_t securepi_alert_exec_t:file { entrypoint read open getattr execute map ioctl };
+allow init_t securepi_alert_exec_t:file { execute read open getattr };
+allow init_t securepi_alert_t:process transition;
+allow init_t securepi_alert_t:process2 nnp_transition;
+type_transition init_t securepi_alert_exec_t:process securepi_alert_t;
+allow securepi_alert_t init_t:fd use;
