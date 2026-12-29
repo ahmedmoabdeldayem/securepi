@@ -11,10 +11,16 @@
 # The bookmark (journal cursor) only moves on once the alert was delivered,
 # so while the server cannot be reached nothing is lost: the next run sends
 # everything since the last delivered alert.
+#
+# An alert that says the same as the last one (counts aside) is held back
+# for ALERT_REPEAT_MINUTES (60), so a fault that repeats every few minutes
+# gives one alert an hour with the total, not one every run. Anything new is
+# sent at once.
 set -u
 
 DATA=/run/securedata
 DISK_LIMIT=${ALERT_DISK_PERCENT:-85}
+REPEAT=$(( ${ALERT_REPEAT_MINUTES:-60} * 60 ))
 [ -n "${ALERT_URL:-}" ] || { echo "no ALERT_URL set, alerts are off"; exit 0; }
 
 # The bookmark lives on the data partition, so a reboot does not skip what
@@ -73,20 +79,30 @@ done
 # once, again only after it was fine in between.
 if ! grep -q " $DATA " /proc/mounts; then
     [ -e "$RUNTIME_DIRECTORY/no-data" ] || {
-        echo "data partition $DATA is not mounted" >> "$MSG"; touch "$RUNTIME_DIRECTORY/no-data"; }
+        echo "data partition $DATA is not mounted" >> "$MSG"; echo "$RUNTIME_DIRECTORY/no-data" >> "$TMP/flags"; }
 else
     # On the service's own directory: same file system, and the policy does
     # not have to let it read the partition's top directory
     USED=$(df -P "$DATA/alert" | awk 'NR == 2 { sub("%", "", $5); print $5 }')
     if [ "${USED:-0}" -ge "$DISK_LIMIT" ]; then
         [ -e "$STATE/disk-full" ] || {
-            echo "data partition $USED% full" >> "$MSG"; touch "$STATE/disk-full"; }
+            echo "data partition $USED% full" >> "$MSG"; echo "$STATE/disk-full" >> "$TMP/flags"; }
     else
         rm -f "$STATE/disk-full"
     fi
 fi
 
 if [ -s "$MSG" ]; then
+    # Same alert as last time, counts aside, and not long ago: wait, and keep
+    # the bookmark, so the alert that goes out later carries the total
+    SIG=$(sed -e 's/^\( *\)[0-9]* /\1/' -e 's/([0-9]*)/()/g' -e 's/ x[0-9]*$//' -e 's/[0-9]*%/%/' "$MSG" |
+        md5sum | cut -d' ' -f1)
+    NOW=$(date +%s)
+    read -r LAST_TIME LAST_SIG 2>/dev/null < "$STATE/last-alert" || LAST_TIME=0
+    if [ "$SIG" = "${LAST_SIG:-}" ] && [ $(( NOW - LAST_TIME )) -lt "$REPEAT" ]; then
+        echo "same alert as $(date -d "@$LAST_TIME" +%H:%M), held back until $(date -d "@$(( LAST_TIME + REPEAT ))" +%H:%M)"
+        exit 0
+    fi
     # https only: the URL often carries a secret (an ntfy topic) and the
     # alerts must come from this device unaltered
     if ! head -c 3500 "$MSG" | curl -sS --fail --proto =https --max-time 20 \
@@ -97,5 +113,7 @@ if [ -s "$MSG" ]; then
         exit 1
     fi
     echo "alert sent: $(tr '\n' ';' < "$MSG" | cut -c1-200)"
+    echo "$NOW $SIG" > "$STATE/last-alert"
+    [ -s "$TMP/flags" ] && xargs touch < "$TMP/flags"
 fi
 cat "$TMP/cursor" > "$STATE/cursor"

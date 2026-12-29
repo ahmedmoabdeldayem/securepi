@@ -622,7 +622,7 @@ The position in the journal (a journalctl cursor) is kept on the data partition,
 | Own SELinux domain `securepi_alert_t`: journal files, the shell tools, `curl`, its bookmark, name lookups and HTTPS. It cannot list the data partition | A compromised alert service reading the other services' data |
 | Firewall set `alert_senders`: TCP 443 only, name lookups through the resolver stub | Using the alert service to reach anything else |
 | `curl` with the system CA certificates, `--proto =https`. BusyBox `wget` is not used: its TLS accepts self-signed, expired and wrong-host certificates | Alerts sent in clear text, read or dropped by a server that only pretends to be the alert server |
-| At most one alert per run, at most 3500 bytes | A flood of log lines becoming a flood of notifications |
+| At most one alert per run, at most 3500 bytes. An alert that says the same as the last one, counts aside, is held back for an hour (`ALERT_REPEAT_MINUTES`) and then sent once with the total; anything new goes out at once | A flood of log lines, or a fault that repeats every few minutes, becoming a flood of notifications |
 
 ### URL
 
@@ -633,7 +633,7 @@ The position in the journal (a journalctl cursor) is kept on the data partition,
 - Root on the device can stop the alert service or delete the journal before the next run. Alerts make an attack visible while it starts (failed logins, denials), not after an attacker has root.
 - A device that is switched off, crashed or cut off from the network sends nothing, and the absence of alerts looks the same as a quiet day. A heartbeat that a server expects is planned with the telemetry work.
 - The alert text passes through the alert server (ntfy.sh in the example). It holds counts, unit names, user names and IP addresses, no secrets.
-- Denials the alert service causes itself are reported on its next run, so a policy that is missing a rule shows up as an alert every 5 minutes until it is fixed.
+- A service that is missing a policy rule causes the same denial on every run. It is reported once an hour until the rule is fixed.
 
 ## Attacks tested on hardware
 
