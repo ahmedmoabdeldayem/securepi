@@ -40,8 +40,8 @@ No single control is trusted on its own. Secure boot assumes someone will try to
 | Remote access | Optional SSH, off by default: keys only, one user, no forwarding, host key on the encrypted partition, LAN only and rate limited | Password guessing, stolen or changing host keys, tunnels through the device | Done |
 | Logging | One persistent journal on the encrypted partition, size limit, Forward Secure Sealing | Traces lost on reboot, logs read from a removed SD card, silent changes to sealed entries | Done |
 | Remote logging | Optional upload of the journal over mutual TLS, client key created inside the TPM and certified by the attestation key | Logs read or forged on the network, evidence deleted on the device | Done |
-| Security alerts | Optional push every 5 minutes of failed SSH logins, SELinux denials, failed services and updates, a full or missing data partition; own user and SELinux domain, HTTPS with a verified certificate | Attacks and faults nobody notices | Done |
-| Telemetry | Health and security metrics over mTLS, heartbeat checked by a server | A device reporting false health, a device that went silent | Planned |
+| Security alerts | Optional push every 5 minutes of failed SSH logins, SELinux denials, failed services and updates, a full or missing data partition; hourly heartbeat to a dead man's switch; own user and SELinux domain, HTTPS with a verified certificate | Attacks and faults nobody notices, a device or alert service that went silent | Done |
+| Telemetry | Health and security metrics over mTLS, heartbeats signed with the TPM | A device reporting false health, forged heartbeats | Planned |
 
 ## 1. Secure boot chain
 
@@ -614,6 +614,17 @@ With `SECUREPI_ALERT = "1"` the device tells someone when something looks wrong,
 
 The position in the journal (a journalctl cursor) is kept on the data partition, so a reboot does not skip what happened just before it. It only moves on once the alert was delivered: while the server cannot be reached, the next run sends everything since the last delivered alert. Without a bookmark (first run) the check covers the current boot.
 
+### Heartbeat
+
+Alerts alone cannot report a device that is switched off, offline or whose alert service was stopped: nothing arrives, and that looks the same as a quiet day. With `SECUREPI_HEARTBEAT_URL` set, the alert check also calls that URL, a dead man's switch such as [healthchecks.io](https://healthchecks.io), and the watcher raises the alarm when the calls stop.
+
+| Call | When |
+|---|---|
+| `HEARTBEAT_URL` | After a run that did its job, at most once every `HEARTBEAT_MINUTES` (60) |
+| `HEARTBEAT_URL/fail` | At once, when an alert could not be delivered. The next good run reports the recovery at once |
+
+The heartbeat comes from the alert check itself, not from a separate service, so stopping the check also stops the heartbeat. Set the watcher's period to `HEARTBEAT_MINUTES` and its grace time to cover a reboot and short network outages (with 60 minutes, a period of 1 hour and a grace time of 1 hour: a silent device is reported after at most 2 hours).
+
 ### Confinement
 
 | Control | What it prevents |
@@ -626,12 +637,13 @@ The position in the journal (a journalctl cursor) is kept on the data partition,
 
 ### URL
 
-`SECUREPI_ALERT_URL` must start with `https://`. It is written to `/etc/securepi/alert.conf`, readable only by root and the service. With ntfy.sh, anyone who knows the topic name can read the alerts, so the name has to be as hard to guess as a password. A layer can leave `SECUREPI_ALERT_URL` empty and give `ALERT_URL` to the service another way, for example from a secret that is decrypted at boot, through a drop-in with `EnvironmentFile=`.
+`SECUREPI_ALERT_URL` must start with `https://`. It is written to `/etc/securepi/alert.conf`, readable only by root and the service. With ntfy.sh, anyone who knows the topic name can read the alerts, so the name has to be as hard to guess as a password. A layer can leave `SECUREPI_ALERT_URL` empty and give `ALERT_URL` to the service another way, for example from a secret that is decrypted at boot, through a drop-in with `EnvironmentFile=`. `SECUREPI_HEARTBEAT_URL` follows the same rules and goes into the same file as `HEARTBEAT_URL`. Anyone who knows it can send heartbeats in the device's name.
 
 **Current gaps:**
 
 - Root on the device can stop the alert service or delete the journal before the next run. Alerts make an attack visible while it starts (failed logins, denials), not after an attacker has root.
-- A device that is switched off, crashed or cut off from the network sends nothing, and the absence of alerts looks the same as a quiet day. A heartbeat that a server expects is planned with the telemetry work.
+- Without `SECUREPI_HEARTBEAT_URL` a device that is switched off, crashed or cut off from the network sends nothing, and the absence of alerts looks the same as a quiet day.
+- The heartbeat carries no proof of where it comes from. Root on the device can read the URL, stop the alert check and send the heartbeats itself. Heartbeats signed with the TPM are planned with the telemetry work.
 - The alert text passes through the alert server (ntfy.sh in the example). It holds counts, unit names, user names and IP addresses, no secrets.
 - A service that is missing a policy rule causes the same denial on every run. It is reported once an hour until the rule is fixed.
 
@@ -778,6 +790,7 @@ Attacked first with plain syslog over UDP, then with the upload over mutual TLS.
 | 3 SSH logins as `attacker` from another machine, a service that crashes, an SELinux denial | Before: only in the journal and audit log, nobody notified. After: one push within 5 minutes listing all three, with the attacker's address | `securepi-alert` |
 | Send HTTPS to servers with a self-signed, an expired and a wrong-host certificate | BusyBox `wget`: accepted all three. `curl`: refused all three (`SSL certificate problem`) | `curl` with the system CA certificates |
 | Reboot right after a service failed, before the next run | The failure arrives in the first alert after the reboot | Bookmark on the data partition |
+| As root, stop the alert timer, then 3 SSH logins as `attacker` | Before: no notification at all. After: the watcher reported the device as down once the period and grace time had passed without a heartbeat, and up again within a minute of the timer being started | Heartbeat sent by the alert check |
 
 ### Penetration test of the whole device
 
@@ -823,8 +836,8 @@ After the single controls above, the whole device was attacked the way an attack
 | Penetration test of the whole device | Done |
 | Persistent, sealed journal | Done |
 | Remote logging over mutual TLS with a TPM-held key | Done |
-| Security alerts from the journal | Done |
-| mTLS telemetry and heartbeat monitoring | Planned |
+| Security alerts from the journal, with a heartbeat | Done |
+| mTLS telemetry with signed heartbeats | Planned |
 
 ## Hardware and host
 
@@ -948,7 +961,10 @@ local_conf_header:
   alerts: |
     SECUREPI_ALERT = "1"
     SECUREPI_ALERT_URL = "https://ntfy.sh/<hard to guess topic name>"
+    SECUREPI_HEARTBEAT_URL = "https://hc-ping.com/<check uuid>"
 ```
+
+The heartbeat URL is optional (section 16, Heartbeat).
 
 ### Flash
 

@@ -39,8 +39,8 @@ practice on a board you can afford to lose before enabling OTP locking.
 ## Scope
 
 Features marked Done in the README are implemented and were tested on hardware.
-Features marked In progress or Planned (mTLS telemetry and heartbeat
-monitoring) are not implemented and give no protection.
+Features marked In progress or Planned (mTLS telemetry with signed
+heartbeats) are not implemented and give no protection.
 The README also lists the known gaps in the current image, for example that the
 kernel still allows `setenforce 0` and does not yet refuse unsigned modules, and
 that OP-TEE on the Pi 5 has no hardware memory isolation and no hardware unique
@@ -58,5 +58,6 @@ still delete it, and `journalctl --verify` can report false failures for files
 that span a journald restart. The remote log server must check client
 certificates itself or behind a TLS terminator: some builds of
 systemd-journal-remote cannot, and accept any client. Security alerts stop
-when root stops the service or the device goes offline, and nothing reports
-the silence yet.
+when root stops the service or the device goes offline. The optional heartbeat
+reports that silence, but it is not signed, so root on the device can send
+heartbeats in its place.
