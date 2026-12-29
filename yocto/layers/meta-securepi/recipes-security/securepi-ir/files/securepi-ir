@@ -1,0 +1,134 @@
+#!/bin/sh
+# Incident response: save the state of the running device before anything is
+# cleaned up or rebooted.
+#
+# collect writes one archive with what a reboot would erase first (processes,
+# connections, RAM disks), then the logs and the system state. It only reads,
+# and keeps the archive in RAM, so the data partition is not changed. Copy it
+# off the device before a reboot.
+#
+# Every file is listed with its SHA-256 in SHA256SUMS. The TPM signs the hash
+# of that list and the nonce in a quote, so later changes to the evidence show
+# and the archive is tied to this device and its measured boot. The quote does
+# not prove the content is true: root, or a changed kernel, can lie to the
+# tools that collect it.
+#
+# Environment variables and the content of files outside the logs are left
+# out, since they hold secrets. File names, sizes and times are listed.
+set -u
+
+BASE=/run/securepi-ir
+DATA=/run/securedata
+
+usage() {
+    echo "usage: securepi-ir collect <nonce-hex>" >&2
+    exit 2
+}
+
+# $1: output file, rest: command. A failed step is recorded, not fatal.
+save() {
+    OUT=$1; shift
+    "$@" > "$DIR/$OUT" 2> "$DIR/.err"
+    RC=$?
+    if [ $RC -ne 0 ] || [ -s "$DIR/.err" ]; then
+        { echo "== $OUT (exit code $RC): $*"; cat "$DIR/.err"; } >> "$DIR/errors.txt"
+    fi
+}
+
+# Links and hashes come from /proc, so a deleted program is still found
+processes() {
+    for P in /proc/[0-9]*; do
+        [ -r "$P/stat" ] || continue
+        EXE=$(readlink "$P/exe") || continue    # kernel thread or gone
+        echo "== pid ${P#/proc/}"
+        echo "exe: $EXE"
+        echo "sha256: $(sha256sum < "$P/exe" | cut -d' ' -f1)"
+        echo "cmdline: $(tr '\0' ' ' < "$P/cmdline")"
+        echo "cwd: $(readlink "$P/cwd")"
+        echo "selinux: $(tr -d '\0' < "$P/attr/current")"
+        echo "cgroup: $(cat "$P/cgroup")"
+        grep -E '^(PPid|Uid|CapEff):' "$P/status"
+        for FD in "$P"/fd/*; do
+            echo "fd ${FD##*/}: $(readlink "$FD")"
+        done
+    done 2>/dev/null
+}
+
+sockets() {
+    for F in tcp tcp6 udp udp6 raw raw6 packet unix; do
+        [ -r "/proc/net/$F" ] || continue
+        echo "== $F"
+        cat "/proc/net/$F"
+    done
+}
+
+files() {
+    find "$@" -xdev -exec stat -c '%y | %z | %A %U:%G %s | %C | %N' {} +
+}
+
+collect() {
+    echo "$1" | grep -Eq '^([0-9a-f]{2}){8,32}$' ||
+        { echo "nonce must be 8 to 32 bytes of lowercase hex" >&2; exit 2; }
+    umask 077
+    NAME=evidence-$(date -u +%Y%m%dT%H%M%SZ)
+    DIR=$BASE/$NAME
+    mkdir -p "$BASE" && mkdir "$DIR" || exit 1
+    trap 'rm -rf "$DIR"' EXIT
+    : > "$DIR/errors.txt"
+
+    echo "1/4 processes and connections"
+    save time.txt date -u
+    save uptime.txt cat /proc/uptime
+    save ps.txt ps w
+    save processes.txt processes
+    save sockets.txt sockets
+    save netstat.txt netstat -an
+    save logins.txt who -a
+    save addresses.txt cat /proc/net/fib_trie /proc/net/if_inet6
+    save routes.txt cat /proc/net/route /proc/net/ipv6_route
+    save neighbours.txt cat /proc/net/arp
+    save firewall.txt nft list ruleset
+
+    echo "2/4 kernel and services"
+    save dmesg.txt dmesg
+    save modules.txt cat /proc/modules
+    save mounts.txt cat /proc/mounts
+    save cmdline.txt cat /proc/cmdline
+    save os-release.txt cat /etc/os-release
+    save selinux.txt sestatus
+    save units.txt systemctl list-units --all --no-pager --plain
+    save timers.txt systemctl list-timers --all --no-pager
+    save update.txt rauc status
+
+    echo "3/4 files and logs"
+    save files-ram.txt files /run /tmp /dev/shm /var/volatile
+    save files-data.txt files "$DATA"
+    save journal-sync.txt journalctl --sync
+    # The journal files themselves, not a text export: their seals can be
+    # checked elsewhere with the verification key
+    save journal-copy.txt cp -R "$DATA/journal" "$DIR/journal"
+    save audit-copy.txt cp -R /var/log/audit/. "$DIR/audit"
+
+    echo "4/4 hashes and TPM signature"
+    rm -f "$DIR/.err"
+    echo "$1" > "$DIR/nonce.txt"
+    ( cd "$DIR" && find . -type f ! -name SHA256SUMS -exec sha256sum {} + | sort -k 2 > SHA256SUMS ) || exit 1
+    # Qualifying data of the quote: SHA-256 over the nonce line and SHA256SUMS
+    QUALIFIER=$(cat "$DIR/nonce.txt" "$DIR/SHA256SUMS" | sha256sum | cut -d' ' -f1)
+    export TPM2TOOLS_TCTI="${TPM2TOOLS_TCTI:-device:/dev/tpmrm0}"
+    if ! securepi-attest quote "$QUALIFIER" "$DIR/quote"; then
+        echo "warning: no TPM signature, the archive is not tied to this device" >&2
+    fi
+
+    tar -czf "$BASE/$NAME.tar.gz" -C "$BASE" "$NAME" || exit 1
+    [ -s "$DIR/errors.txt" ] && { echo "steps with errors:"; cat "$DIR/errors.txt"; }
+    echo "archive: $BASE/$NAME.tar.gz"
+    echo "sha256:  $(sha256sum < "$BASE/$NAME.tar.gz" | cut -d' ' -f1)"
+    echo "It is in RAM: copy it off the device before a reboot."
+}
+
+[ "$(id -u)" = 0 ] || { echo "securepi-ir needs root" >&2; exit 1; }
+case "${1:-}" in
+    collect) [ $# -eq 2 ] || usage; collect "$2" ;;
+    *)       usage ;;
+esac

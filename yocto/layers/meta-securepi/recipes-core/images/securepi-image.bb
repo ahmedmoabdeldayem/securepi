@@ -152,6 +152,9 @@ IMAGE_INSTALL:append = " securepi-firewall"
 # The journal survives reboots on the encrypted data partition
 IMAGE_INSTALL:append = " securepi-journal"
 
+# Evidence collection for incident response
+IMAGE_INSTALL:append = " securepi-ir"
+
 # glib only recommends the MIME database, a desktop tool nothing here uses
 BAD_RECOMMENDATIONS += "shared-mime-info"
 
