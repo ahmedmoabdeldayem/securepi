@@ -29,7 +29,7 @@ MSG=$TMP/msg
 
 # Everything since the bookmark, or this whole boot without one. The output
 # without time stamp and host name reads "<identifier>[<pid>]: <message>".
-cp "$STATE/cursor" "$TMP/cursor" 2>/dev/null
+cat "$STATE/cursor" > "$TMP/cursor" 2>/dev/null
 FROM=
 [ -s "$TMP/cursor" ] || FROM=-b
 journalctl -q --no-pager -o short-iso $FROM --cursor-file="$TMP/cursor" |
@@ -73,7 +73,9 @@ if ! grep -q " $DATA " /proc/mounts; then
     [ -e "$RUNTIME_DIRECTORY/no-data" ] || {
         echo "data partition $DATA is not mounted" >> "$MSG"; touch "$RUNTIME_DIRECTORY/no-data"; }
 else
-    USED=$(df -P "$DATA" | awk 'NR == 2 { sub("%", "", $5); print $5 }')
+    # On the service's own directory: same file system, and the policy does
+    # not have to let it read the partition's top directory
+    USED=$(df -P "$DATA/alert" | awk 'NR == 2 { sub("%", "", $5); print $5 }')
     if [ "${USED:-0}" -ge "$DISK_LIMIT" ]; then
         [ -e "$STATE/disk-full" ] || {
             echo "data partition $USED% full" >> "$MSG"; touch "$STATE/disk-full"; }
@@ -86,7 +88,7 @@ if [ -s "$MSG" ]; then
     # https only: the URL often carries a secret (an ntfy topic) and the
     # alerts must come from this device unaltered
     if ! head -c 3500 "$MSG" | curl -sS --fail --proto =https --max-time 20 \
-            -H "Title: $(cat /proc/sys/kernel/hostname): security alert" \
+            -H "Title: $(uname -n): security alert" \
             -H "Priority: high" -H "Tags: warning" \
             --data-binary @- "$ALERT_URL" > /dev/null; then
         echo "could not send the alert, trying again next run" >&2
@@ -94,4 +96,4 @@ if [ -s "$MSG" ]; then
     fi
     echo "alert sent: $(tr '\n' ';' < "$MSG" | cut -c1-200)"
 fi
-cp "$TMP/cursor" "$STATE/cursor"
+cat "$TMP/cursor" > "$STATE/cursor"

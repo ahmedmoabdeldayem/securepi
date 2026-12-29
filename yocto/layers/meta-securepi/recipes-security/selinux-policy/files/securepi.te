@@ -587,7 +587,21 @@ allow systemd_journal_init_t etc_runtime_t:file { open read getattr };
 # The firewall (alert.nft) limits it to HTTPS.
 ########################################
 require {
+    type bin_t;
+    type tmp_t;
+    type fs_t;
+    type sysctl_kernel_t;
+    type systemd_journalctl_exec_t;
+    type net_conf_t;
+    type systemd_resolved_runtime_t;
     class process2 nnp_transition;
+    class process getsched;
+    class tcp_socket shutdown;
+    class udp_socket { create connect getattr setopt read write };
+    class unix_dgram_socket getopt;
+    class file { execute execute_no_trans rename setattr };
+    class dir { rmdir };
+    class fifo_file ioctl;
 }
 
 type securepi_alert_t;
@@ -598,7 +612,6 @@ typeattribute securepi_alert_t daemon;
 typeattribute securepi_alert_exec_t file_type, exec_type;
 typeattribute securepi_alert_state_t file_type;
 role system_r types securepi_alert_t;
-permissive securepi_alert_t;
 
 # Entry: systemd runs the script, the shell then reads it. NoNewPrivileges=yes
 # in the unit: the kernel only lets a no_new_privs process change domain if
@@ -609,3 +622,51 @@ allow init_t securepi_alert_t:process transition;
 allow init_t securepi_alert_t:process2 nnp_transition;
 type_transition init_t securepi_alert_exec_t:process securepi_alert_t;
 allow securepi_alert_t init_t:fd use;
+
+# The shell tools and curl run inside the domain, no transition. sort asks
+# for its scheduling policy.
+allow securepi_alert_t shell_exec_t:file { read open getattr execute map };
+allow securepi_alert_t self:fifo_file { read write getattr ioctl };
+allow securepi_alert_t self:process getsched;
+allow securepi_alert_t bin_t:dir search;
+allow securepi_alert_t bin_t:lnk_file read;
+allow securepi_alert_t bin_t:file { read open getattr execute execute_no_trans map };
+
+# Reading the journal: journalctl itself, the journal files (a bind mount of
+# the data partition behind the /var/log symlink), the machine and boot IDs.
+# It checks which file system the journal is on, and sends its own warnings
+# to the journal socket.
+allow securepi_alert_t systemd_journalctl_exec_t:file { read open getattr execute execute_no_trans map };
+allow securepi_alert_t var_log_t:dir search;
+allow securepi_alert_t var_log_t:lnk_file read;
+allow securepi_alert_t systemd_journal_t:dir { search getattr open read };
+allow securepi_alert_t systemd_journal_t:file { read open getattr map };
+allow securepi_alert_t etc_runtime_t:file { read open getattr };
+allow securepi_alert_t sysctl_kernel_t:dir search;
+allow securepi_alert_t sysctl_kernel_t:file { read open getattr };
+allow securepi_alert_t { fs_t tmpfs_t }:filesystem getattr;
+allow securepi_alert_t self:unix_dgram_socket { create connect getopt setopt write };
+allow securepi_alert_t devlog_t:sock_file write;
+allow securepi_alert_t syslogd_runtime_t:dir search;
+allow securepi_alert_t syslogd_t:unix_dgram_socket sendto;
+
+# Its scratch files (PrivateTmp) and the bookmark. The top of the data
+# partition has no label, it is only passed through.
+allow securepi_alert_t tmp_t:dir { search getattr open read write add_name remove_name create rmdir };
+allow securepi_alert_t tmp_t:file { create getattr open read write append rename setattr unlink };
+allow securepi_alert_t unlabeled_t:dir search;
+allow securepi_alert_t securepi_alert_state_t:dir { search getattr open read write add_name remove_name };
+allow securepi_alert_t securepi_alert_state_t:file { create getattr open read write ioctl unlink };
+
+# The alert: name lookup through the resolver stub, then HTTPS with the
+# system's CA certificates
+allow securepi_alert_t etc_t:file { read open getattr };
+allow securepi_alert_t etc_t:lnk_file read;
+allow securepi_alert_t net_conf_t:file { read open getattr };
+allow securepi_alert_t systemd_resolved_runtime_t:dir search;
+allow securepi_alert_t systemd_resolved_runtime_t:file { read open getattr };
+allow securepi_alert_t cert_t:dir search;
+allow securepi_alert_t cert_t:file { read open getattr };
+allow securepi_alert_t self:udp_socket { create connect getattr setopt read write };
+allow securepi_alert_t self:tcp_socket { create connect getattr getopt setopt read write shutdown };
+allow securepi_alert_t http_port_t:tcp_socket name_connect;
