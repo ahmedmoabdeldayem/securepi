@@ -1,4 +1,5 @@
-securepi ALL=(ALL) NOPASSWD: ALL
+# Root only with the password of the securepi user, not with a login alone
+securepi ALL=(ALL) ALL
 
 # sudo wipes the caller's environment (env_reset), and with SELinux it starts the
 # shell through sesh, so `sudo -i` is not a login shell and never reads
