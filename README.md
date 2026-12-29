@@ -183,7 +183,9 @@ Modules are signed (`MODULE_SIG`), but unsigned modules are not refused yet: `MO
 | Root login disabled, console user `securepi` | Logging in as root directly |
 | SUID allowlist: only `sudo`, `unix_chkpwd` and the D-Bus activation helper (message bus group only) keep the SUID bit, and the build fails on any other SUID or SGID file | Privilege escalation through setuid programs the device does not need (`su`, `newgrp`, `mount`, `umount`, `seunshare` had it before) |
 
-**Current gap:** `securepi` has passwordless `sudo`, and the default console password is `123`, so anyone with the serial console and the default password gets root. Both are listed in [SECURITY.md](SECURITY.md) as defaults to change.
+There is no default password. The build needs the hash of your own one (`SECUREPI_LOGIN_HASH_FILE`) and stops without it, the `root` account is locked, and `sudo` asks for the password. The root filesystem is signed but not encrypted, so whoever has the SD card can read the hash and guess offline: use a long passphrase.
+
+**Current gap:** an interactive login still runs as `unconfined_t`, so whoever has the password is unrestricted root. The password cannot be changed on the device, only with a new release.
 
 ## 9. Toolchain hardening
 
@@ -342,7 +344,7 @@ A build makes both the SD card image and the bundle; `kas.yml` lists `securepi-i
 2. Make sure the signing key is on the build host (see [Signing keys](#signing-keys)).
 3. Build:
    ```bash
-   kas build kas.yml
+   kas build kas.yml:login.yml
    ls build/tmp/deploy/images/raspberrypi5/securepi-bundle-raspberrypi5.raucb
    ```
 
@@ -502,7 +504,7 @@ Other layers add rules through `/etc/nftables.d/*.nft`: a set of their own, rule
 
 - Changing the ruleset needs `CAP_NET_ADMIN`, which unconfined root on the serial console still has, so root can run `nft flush ruleset`.
 - Root can move a shell into an allowed service's cgroup and use its permission. DNS then only reaches nameservers on the local network, but NTP and update traffic still go to any address. Root can also tunnel data through the resolver's D-Bus interface.
-- Closing both is the same work as the console password and `sudo` defaults in [SECURITY.md](SECURITY.md): confine or lock down the interactive shell.
+- Root needs the password of the `securepi` user (section 8). Closing both for someone who has it means confining the interactive shell.
 - An allowed service can still encode data in its own DNS queries, and the router forwards them. Limiting that needs query monitoring.
 - DHCPv4 is not authenticated either: a rogue DHCP server that answers before the real one can still set the DNS server. TLS certificate checks, the SSH host key and signed update bundles are not affected by forged DNS answers, only availability is.
 - Log lines are rate limited for the whole ruleset (10 per minute), so during a port scan most drops are not logged.
@@ -529,7 +531,7 @@ SSH log messages go to the journal like everything else (`journalctl -t sshd`).
 
 **Current gaps:**
 
-- An SSH login lands in `unconfined_t`, like the serial console (the `ssh_sysadm_login` boolean is set when SSH is enabled). With the default passwordless `sudo`, an authorized key is full root. Confining the interactive shell, listed under the firewall gaps above, applies to SSH as well.
+- An SSH login lands in `unconfined_t`, like the serial console (the `ssh_sysadm_login` boolean is set when SSH is enabled). An authorized key alone does not give root, `sudo` asks for the password. Confining the interactive shell, listed under the firewall gaps above, applies to SSH as well.
 - The rate limit counts per source address. Guessing is pointless without passwords, but many addresses on the local network can still open many connections.
 
 ## 14. Logging
@@ -682,7 +684,10 @@ The address must have an SSH session open at that moment. A mistyped one is refu
 4. Copy the archive off the device and compare its SHA-256 with the one printed:
 
    ```bash
-   ssh securepi@<device> 'sudo sh -c "cat /run/securepi-ir/evidence-*.tar.gz"' > evidence.tar.gz
+   # on the device: a copy in RAM that the SSH user may read
+   sudo sh -c 'install -o securepi -m 0400 /run/securepi-ir/evidence-*.tar.gz /tmp/'
+   # on the trusted machine
+   ssh securepi@<device> 'cat /tmp/evidence-*.tar.gz' > evidence.tar.gz
    ```
 
 5. Check the archive with `tpm2-tools`. `ak.pem` is the attestation key stored when the device was enrolled, not one read from the device now:
@@ -937,6 +942,13 @@ Attacked first with plain syslog over UDP, then with the upload over mutual TLS.
 | Connect from the report service's cgroup to another server on port 443 | Dropped, logged as `nft-drop-out` | Firewall set |
 | Hold a connection to the receiver open without a handshake | Other devices are served without delay | Handshake in its own thread with a time limit |
 
+### Login and root access
+
+| Attack | Result on hardware | Control |
+|---|---|---|
+| Log in on the serial console with the former default password `123` | Before: a shell, and root with `sudo -i`. After: `Login incorrect` | Own password hash |
+| Run `sudo` in a session opened with the SSH key, without the password | Before: root. After: `a password is required` | `sudo` asks for the password |
+
 ### Penetration test of the whole device
 
 After the single controls above, the whole device was attacked the way an attacker would go about it: reconnaissance, the reachable service, the local network, a compromised service, then the binaries themselves.
@@ -946,7 +958,8 @@ After the single controls above, the whole device was attacked the way an attack
 | Internet | Nothing, every port on the public IPv6 address is filtered | Device firewall, in addition to the router |
 | Local network | SSH only, keys only and rate limited | Firewall, sshd configuration |
 | Compromised service | Its own secrets and its own network permissions | File permissions, its SELinux domain, per-service egress |
-| Serial console or an authorized SSH key | Root | Nothing yet: default password and passwordless `sudo` (see [SECURITY.md](SECURITY.md)) |
+| Serial console | A login prompt | Own password, no default |
+| Stolen SSH key | A shell as `securepi`, no root | `sudo` asks for the password |
 | Removed SD card | Nothing readable, nothing changeable unnoticed | LUKS with a TPM-sealed key, dm-verity, secure boot |
 
 | Test | Result on hardware | Fixed by |
@@ -1058,8 +1071,23 @@ Keep a backup of the private keys. Once the bootloader key hash is written to th
 
 ### Build
 
+Choose the login password of the `securepi` user first. Only its hash is stored, in a file outside the repository. The build does not start without it:
+
 ```bash
-kas build kas.yml
+openssl passwd -6 -salt "rounds=500000\$$(openssl rand -hex 8)" > ~/securepi-login-hash
+```
+
+```yaml
+# login.yml
+header:
+  version: 14
+local_conf_header:
+  login: |
+    SECUREPI_LOGIN_HASH_FILE = "/home/user/securepi-login-hash"
+```
+
+```bash
+kas build kas.yml:login.yml
 ```
 
 kas clones the upstream layers listed in `kas.yml` and builds the SD card image (`securepi-image`) and the signed update bundle (`securepi-bundle`). The first build takes a few hours, later builds a few minutes. To update a device that is already running, install the bundle instead of flashing (section 11).
@@ -1079,7 +1107,7 @@ local_conf_header:
 ```
 
 ```bash
-kas build kas.yml:ssh.yml
+kas build kas.yml:login.yml:ssh.yml
 ```
 
 The host key is created once the data partition is unlocked, so on a freshly flashed device SSH answers after `tpm-luks-provision` (see First boot). Then connect from the local network with `ssh securepi@<device address>`.
@@ -1136,10 +1164,10 @@ bzcat build/tmp/deploy/images/raspberrypi5/securepi-image-raspberrypi5.rootfs.wi
 
 ### First boot
 
-The image has no Wi-Fi and, unless enabled, no SSH, so connect to the serial console (115200 baud), for example with a Raspberry Pi Debug Probe. Log in as `securepi` (default password `123`) and run once as root:
+The image has no Wi-Fi and, unless enabled, no SSH, so connect to the serial console (115200 baud), for example with a Raspberry Pi Debug Probe. Log in as `securepi` with your password and run once:
 
 ```bash
-tpm-luks-provision    # seals the LUKS key to this boot; wipes the data partition
+sudo tpm-luks-provision    # seals the LUKS key to this boot; wipes the data partition
 ```
 
 Run it again after every full re-flash. The first boot that then unlocks the data partition prints the journal verification key on the console: store it off the device (section 14).

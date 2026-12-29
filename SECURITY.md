@@ -18,15 +18,17 @@ Problems in upstream components (Linux, U-Boot, BusyBox, systemd, cryptsetup,
 the tpm2 stack and so on) should go to those projects. Use `cve-check` and an
 SBOM to track them for your own builds.
 
-## Defaults you must change before real use
+## Before real use
 
-These defaults make the image usable out of the box. They are fine on a test
-bench and not fine on a deployed or networked device.
+There is no default password: the build needs the hash of your own one
+(`SECUREPI_LOGIN_HASH_FILE`, see Getting started in the [README](README.md)).
+Use a long passphrase, because the hash can be read from a copied SD card. The
+root filesystem is read-only, so a new password needs a new release. Releases
+with security version 1 had the public default password `123` and root without
+a password. Security version 2 makes a device refuse them.
 
 | Default | Where | What to do |
 |---|---|---|
-| Console password `123` for the `securepi` user | `recipes-core/images/securepi-image.bb` | Replace the `-p '$6$...'` hash with your own (`openssl passwd -6`). The root filesystem is read-only, so the password is fixed at build time, and every build that uses the shipped hash has the same password. |
-| Passwordless `sudo` for `securepi` | `recipes-extended/sudo/files/securepi-sudo` | Together with the default password this gives root to anyone on the serial console, and with SSH enabled to anyone holding an authorized key. Remove `NOPASSWD` once you have your own password. |
 | Example signing keys | `keys/` | The committed `.crt` files are example public certificates. Create your own keys for FIT, EEPROM and `boot.img`, trusted application and update bundle signing (see Getting started in the [README](README.md)). Private keys are git-ignored and are not in this repository. |
 
 ## OTP is permanent
