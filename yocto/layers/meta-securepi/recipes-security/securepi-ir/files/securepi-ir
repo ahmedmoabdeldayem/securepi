@@ -1,6 +1,14 @@
 #!/bin/sh
-# Incident response: save the state of the running device before anything is
-# cleaned up or rebooted.
+# Incident response: cut the running device off the network and save its state
+# before anything is cleaned up or rebooted.
+#
+# isolate drops all network traffic except SSH from one address and DHCP,
+# which keeps the device's own address. The rules are a table of their own that
+# runs before the normal firewall, and a packet has to pass both, so nothing in
+# the normal rules changes. Connections that are already open are cut as well.
+# release, or a reboot, ends it. Root can remove the table, so an intruder who
+# is root can end the isolation too: only pulling the device off the network
+# from outside stops that.
 #
 # collect writes one archive with what a reboot would erase first (processes,
 # connections, RAM disks), then the logs and the system state. It only reads,
@@ -19,9 +27,14 @@ set -u
 
 BASE=/run/securepi-ir
 DATA=/run/securedata
+TABLE="inet securepi_isolation"
+# Exists while isolated, for units that must pause meanwhile
+MARKER=$BASE/isolated
 
 usage() {
-    echo "usage: securepi-ir collect <nonce-hex>" >&2
+    echo "usage: securepi-ir isolate <ipv4-address>|none" >&2
+    echo "       securepi-ir release" >&2
+    echo "       securepi-ir collect <nonce-hex>" >&2
     exit 2
 }
 
@@ -127,8 +140,70 @@ collect() {
     echo "It is in RAM: copy it off the device before a reboot."
 }
 
+# $1: the only address that keeps SSH, none for the serial console only
+isolate() {
+    SSH_IN= SSH_OUT=
+    if [ "$1" != none ]; then
+        echo "$1" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || usage
+        # A mistyped address would lock the administrator out, and a reboot to
+        # get back in erases the evidence in RAM
+        netstat -tn | awk -v a="$1" '
+            { sub(/^::ffff:/, "", $4); sub(/^::ffff:/, "", $5) }
+            $6 == "ESTABLISHED" && $4 ~ /:22$/ && index($5, a ":") == 1 { found = 1 }
+            END { exit !found }' ||
+            { echo "no open SSH session from $1, nothing changed" >&2; exit 1; }
+        SSH_IN="ip saddr $1 tcp dport 22 accept"
+        SSH_OUT="ip daddr $1 tcp sport 22 ct state established accept"
+    fi
+    mkdir -p -m 0700 "$BASE" && : > "$MARKER" || exit 1
+    # One transaction: the table is replaced as a whole or not at all
+    if ! nft -f - <<EOF
+table $TABLE
+delete table $TABLE
+table $TABLE {
+    chain input {
+        type filter hook input priority filter - 10; policy drop;
+        iif lo accept
+        $SSH_IN
+        udp sport 67 udp dport 68 accept
+    }
+    chain forward {
+        type filter hook forward priority filter - 10; policy drop;
+    }
+    chain output {
+        type filter hook output priority filter - 10; policy drop;
+        oif lo accept
+        $SSH_OUT
+        udp sport 68 udp dport 67 accept
+        limit rate 10/minute burst 5 packets log prefix "nft-isolated: " level info
+    }
+}
+EOF
+    then
+        nft list table $TABLE > /dev/null 2>&1 || rm -f "$MARKER"
+        echo "could not load the rules, isolation unchanged" >&2
+        exit 1
+    fi
+    logger -t securepi-ir "device isolated, SSH allowed from: $1"
+    echo "isolated, SSH allowed from: $1"
+    echo "Alerts, updates and the heartbeat are cut off too. End with: securepi-ir release"
+}
+
+release() {
+    if nft list table $TABLE > /dev/null 2>&1; then
+        nft delete table $TABLE || exit 1
+        logger -t securepi-ir "isolation ended"
+        echo "isolation ended, the normal firewall rules apply"
+    else
+        echo "not isolated"
+    fi
+    rm -f "$MARKER"
+}
+
 [ "$(id -u)" = 0 ] || { echo "securepi-ir needs root" >&2; exit 1; }
 case "${1:-}" in
+    isolate) [ $# -eq 2 ] || usage; isolate "$2" ;;
+    release) [ $# -eq 1 ] || usage; release ;;
     collect) [ $# -eq 2 ] || usage; collect "$2" ;;
     *)       usage ;;
 esac

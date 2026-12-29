@@ -1,5 +1,6 @@
-SUMMARY = "Evidence collection for incident response"
-DESCRIPTION = "Saves processes, connections, file lists, logs and the system \
+SUMMARY = "Network isolation and evidence collection for incident response"
+DESCRIPTION = "Cuts the running device off the network except for SSH from one \
+address, and saves processes, connections, file lists, logs and the system \
 state of the running device into one archive, whose hashes are signed by the \
 TPM attestation key together with a nonce."
 LICENSE = "MIT"
