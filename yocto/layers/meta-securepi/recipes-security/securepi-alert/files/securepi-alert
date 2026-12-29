@@ -17,9 +17,10 @@
 # gives one alert an hour with the total, not one every run. Anything new is
 # sent at once.
 #
-# With HEARTBEAT_URL set, every run that did its job ends with a call to that
-# URL (a dead man's switch such as healthchecks.io), and a run that could not
-# deliver an alert calls HEARTBEAT_URL/fail. The watcher raises the alarm
+# With HEARTBEAT_URL set, a run that did its job calls that URL (a dead man's
+# switch such as healthchecks.io), at most once every HEARTBEAT_MINUTES (60),
+# and a run that could not deliver an alert calls HEARTBEAT_URL/fail at once.
+# The watcher raises the alarm
 # when the calls stop: device off, offline, or this check stopped. The
 # heartbeat comes from the check itself on purpose, so stopping the check
 # also stops the heartbeat.
@@ -28,6 +29,7 @@ set -u
 DATA=/run/securedata
 DISK_LIMIT=${ALERT_DISK_PERCENT:-85}
 REPEAT=$(( ${ALERT_REPEAT_MINUTES:-60} * 60 ))
+BEAT=$(( ${HEARTBEAT_MINUTES:-60} * 60 ))
 [ -n "${ALERT_URL:-}" ] || { echo "no ALERT_URL set, alerts are off"; exit 0; }
 
 # The bookmark lives on the data partition, so a reboot does not skip what
@@ -39,9 +41,16 @@ STATE=$DATA/alert
 # $2: a short note the watcher shows with the call.
 heartbeat() {
     [ -n "${HEARTBEAT_URL:-}" ] || return 0
-    curl -sS --fail --proto =https --max-time 10 --retry 2 \
-        --data-binary "$2" "$HEARTBEAT_URL$1" > /dev/null ||
+    BEAT_TIME=$(date +%s)
+    read -r LAST_BEAT 2>/dev/null < "$STATE/last-heartbeat" || LAST_BEAT=0
+    [ -n "$1" ] || [ $(( BEAT_TIME - LAST_BEAT )) -ge "$BEAT" ] || return 0
+    if curl -sS --fail --proto =https --max-time 10 --retry 2 \
+            --data-binary "$2" "$HEARTBEAT_URL$1" > /dev/null; then
+        # After a failure the next good run reports the recovery at once
+        if [ -n "$1" ]; then rm -f "$STATE/last-heartbeat"; else echo "$BEAT_TIME" > "$STATE/last-heartbeat"; fi
+    else
         echo "could not send the heartbeat" >&2
+    fi
 }
 
 TMP=$(mktemp -d)
