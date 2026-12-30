@@ -183,7 +183,7 @@ Modules are signed (`MODULE_SIG`), but unsigned modules are not refused yet: `MO
 | Root login disabled, console user `securepi` | Logging in as root directly |
 | SUID allowlist: only `sudo`, `unix_chkpwd` and the D-Bus activation helper (message bus group only) keep the SUID bit, and the build fails on any other SUID or SGID file | Privilege escalation through setuid programs the device does not need (`su`, `newgrp`, `mount`, `umount`, `seunshare` had it before) |
 
-There is no default password. The build needs the hash of your own one (`SECUREPI_LOGIN_HASH_FILE`) and stops without it, the `root` account is locked, and `sudo` asks for the password. The root filesystem is signed but not encrypted, so whoever has the SD card can read the hash and guess offline: use a long passphrase.
+There is no default password. The build needs the hash of your own one (`SECUREPI_LOGIN_HASH_FILE`) and stops without it, the `root` account is locked, and `sudo` asks for the password. The root filesystem is signed but not encrypted, so anyone holding the SD card can read the hash and try to guess the password offline. Use a long passphrase.
 
 **Current gap:** an interactive login still runs as `unconfined_t`, so whoever has the password is unrestricted root. The password cannot be changed on the device, only with a new release.
 
@@ -961,7 +961,7 @@ After the single controls above, the whole device was attacked the way an attack
 | Compromised service | Its own secrets and its own network permissions | File permissions, its SELinux domain, per-service egress |
 | Serial console | A login prompt | Own password, no default |
 | Stolen SSH key | A shell as `securepi`, no root | `sudo` asks for the password |
-| Removed SD card | Nothing readable, nothing changeable unnoticed | LUKS with a TPM-sealed key, dm-verity, secure boot |
+| Removed SD card | The root filesystem, including the login password hash. The data partition stays encrypted, and changes to the system are detected | LUKS with a TPM-sealed key, dm-verity, secure boot, a long passphrase |
 
 | Test | Result on hardware | Fixed by |
 |---|---|---|

@@ -5,7 +5,8 @@ Raspberry Pi 5 (secure boot, dm-verity, LUKS with a TPM-sealed key, SELinux,
 kernel hardening, OP-TEE, remote attestation, signed A/B updates, a
 deny-by-default firewall, optional key-only SSH, a persistent sealed journal,
 optional remote logging over mutual TLS, optional security alerts, incident
-response tooling, optional signed health reports). It is not a finished product. Read the notes below before you build anything you rely on.
+response tooling, optional signed health reports). It is not a finished product.
+Read the notes below before you build anything you rely on.
 
 ## Reporting a vulnerability
 
@@ -20,16 +21,21 @@ SBOM to track them for your own builds.
 
 ## Before real use
 
-There is no default password: the build needs the hash of your own one
-(`SECUREPI_LOGIN_HASH_FILE`, see Getting started in the [README](README.md)).
-Use a long passphrase, because the hash can be read from a copied SD card. The
-root filesystem is read-only, so a new password needs a new release. Releases
-with security version 1 had the public default password `123` and root without
-a password. Security version 2 makes a device refuse them.
+**Set a strong login password.** There is no default password. The build needs
+the hash of your own one (`SECUREPI_LOGIN_HASH_FILE`, see Getting started in the
+[README](README.md)). The hash can be read from a copied SD card, so use a long
+passphrase. The root filesystem is read-only, so changing the password takes a
+new release.
 
-| Default | Where | What to do |
-|---|---|---|
-| Example signing keys | `keys/` | The committed `.crt` files are example public certificates. Create your own keys for FIT, EEPROM and `boot.img`, trusted application and update bundle signing (see Getting started in the [README](README.md)). Private keys are git-ignored and are not in this repository. |
+**Create your own signing keys.** The `.crt` files in `keys/` are example public
+certificates. Create your own keys for FIT, EEPROM and `boot.img`, trusted
+application and update bundle signing (see Getting started in the
+[README](README.md)). Private keys are git-ignored and are not in this
+repository.
+
+**Update devices that run an older release.** Releases with security version 1
+had the public default password `123` and passwordless `sudo`. Once a device has
+committed a release with security version 2, it refuses to install them.
 
 ## OTP is permanent
 
