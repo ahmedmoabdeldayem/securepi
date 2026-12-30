@@ -27,14 +27,30 @@ IMAGE_INSTALL:append = " sysctl-hardened sudo"
 IMAGE_FEATURES:append = " read-only-rootfs"
 
 inherit extrausers
-# Default credential: the hash below is the shared default console password (123),
-# so the image has a usable serial console login out of the box. Every build that
-# uses it has the same password. Replace it with your own hash (`openssl passwd -6`)
-# before any real use. The root filesystem is read-only, so the password is fixed
-# at build time. See SECURITY.md.
+# The login password of the securepi user, as a hash from the file
+# SECUREPI_LOGIN_HASH_FILE. There is no default: a shared password would be the
+# same on every device. The root filesystem is read-only, so the password is
+# fixed at build time.
 EXTRA_USERS_PARAMS = "useradd -M -d /home/securepi -s /bin/sh -u 1000 \
-    -p '\$6\$uU2.uEWhNmTHC/LL\$DsFzAJ/oPkwV7whTYe5boD0544Nou32My8sBsWNEVylrF1prt9Xy5jkqgcBMCecI85mVm/c9WRbndPQ7rS1Np.' \
-    securepi;"
+    -p '${SECUREPI_LOGIN_HASH}' securepi;"
+
+python () {
+    import re
+    path = d.getVar('SECUREPI_LOGIN_HASH_FILE')
+    if not path:
+        raise bb.parse.SkipRecipe("SECUREPI_LOGIN_HASH_FILE is not set. It names a file with the "
+                                  "password hash of the securepi user, see SECURITY.md")
+    # Parse again when the password changes, the file is outside the layer
+    bb.parse.mark_dependency(d, path)
+    if not os.path.isfile(path):
+        bb.fatal("SECUREPI_LOGIN_HASH_FILE: %s does not exist" % path)
+    with open(path) as f:
+        login_hash = f.read().strip()
+    if not re.fullmatch(r'\$6\$(rounds=[0-9]+\$)?[./0-9A-Za-z]{8,16}\$[./0-9A-Za-z]{86}', login_hash):
+        bb.fatal("SECUREPI_LOGIN_HASH_FILE: %s holds no SHA-512 password hash (openssl passwd -6)" % path)
+    # The shell that runs useradd must not expand the dollar signs
+    d.setVar('SECUREPI_LOGIN_HASH', login_hash.replace('$', '\\$'))
+}
 
 # ── Trusted execution (OP-TEE) ──
 # tee-supplicant + libteec (client side), example client apps and their TAs,

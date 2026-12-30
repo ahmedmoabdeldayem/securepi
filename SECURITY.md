@@ -5,7 +5,8 @@ Raspberry Pi 5 (secure boot, dm-verity, LUKS with a TPM-sealed key, SELinux,
 kernel hardening, OP-TEE, remote attestation, signed A/B updates, a
 deny-by-default firewall, optional key-only SSH, a persistent sealed journal,
 optional remote logging over mutual TLS, optional security alerts, incident
-response tooling, optional signed health reports). It is not a finished product. Read the notes below before you build anything you rely on.
+response tooling, optional signed health reports). It is not a finished product.
+Read the notes below before you build anything you rely on.
 
 ## Reporting a vulnerability
 
@@ -18,16 +19,23 @@ Problems in upstream components (Linux, U-Boot, BusyBox, systemd, cryptsetup,
 the tpm2 stack and so on) should go to those projects. Use `cve-check` and an
 SBOM to track them for your own builds.
 
-## Defaults you must change before real use
+## Before real use
 
-These defaults make the image usable out of the box. They are fine on a test
-bench and not fine on a deployed or networked device.
+**Set a strong login password.** There is no default password. The build needs
+the hash of your own one (`SECUREPI_LOGIN_HASH_FILE`, see Getting started in the
+[README](README.md)). The hash can be read from a copied SD card, so use a long
+passphrase. The root filesystem is read-only, so changing the password takes a
+new release.
 
-| Default | Where | What to do |
-|---|---|---|
-| Console password `123` for the `securepi` user | `recipes-core/images/securepi-image.bb` | Replace the `-p '$6$...'` hash with your own (`openssl passwd -6`). The root filesystem is read-only, so the password is fixed at build time, and every build that uses the shipped hash has the same password. |
-| Passwordless `sudo` for `securepi` | `recipes-extended/sudo/files/securepi-sudo` | Together with the default password this gives root to anyone on the serial console, and with SSH enabled to anyone holding an authorized key. Remove `NOPASSWD` once you have your own password. |
-| Example signing keys | `keys/` | The committed `.crt` files are example public certificates. Create your own keys for FIT, EEPROM and `boot.img`, trusted application and update bundle signing (see Getting started in the [README](README.md)). Private keys are git-ignored and are not in this repository. |
+**Create your own signing keys.** The `.crt` files in `keys/` are example public
+certificates. Create your own keys for FIT, EEPROM and `boot.img`, trusted
+application and update bundle signing (see Getting started in the
+[README](README.md)). Private keys are git-ignored and are not in this
+repository.
+
+**Update devices that run an older release.** Releases with security version 1
+had the public default password `123` and passwordless `sudo`. Once a device has
+committed a release with security version 2, it refuses to install them.
 
 ## OTP is permanent
 
