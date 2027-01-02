@@ -544,7 +544,8 @@ All logs go to one place, the systemd journal. There is no separate syslog daemo
 | Journal on the LUKS data partition (`/run/securedata/journal`), bind-mounted on `/var/log/journal` by `securepi-journal.service` once the partition is unlocked | Traces of an intrusion or a crash disappearing on the next reboot, logs read from a removed SD card |
 | The part of the boot before the unlock is kept in RAM and moved over | Losing the early boot |
 | One machine ID per device, kept on the data partition and given to journald after the unlock | Every boot in its own journal directory outside the size limit, and the sealing key not loading (it is tied to the machine ID) |
-| `SystemMaxUse=64M`, oldest entries removed first | A log flood filling the data partition |
+| `SystemMaxUse=128M`, oldest entries removed first | A log flood filling the data partition |
+| Audit records that systemd itself causes with every service start (start, stop, firewall set, BPF load) are not recorded. The same records from any other process are | Routine entries of services that run every minute pushing out older entries within hours |
 | Forward Secure Sealing (`Seal=yes`, systemd built with `gcrypt`): the sealing key on the device moves forward every 15 minutes and the old one is erased | Changing entries sealed before a compromise without `journalctl --verify` noticing |
 
 The read-only root has no machine ID, so systemd generates a random one at every boot. The journal directory and the sealing key depend on it, so `securepi-journal.service` creates one per device on the data partition, bind-mounts it on `/etc/machine-id` and restarts journald with it.
@@ -599,7 +600,7 @@ The server needs a TLS terminator that requires client certificates from the dev
 
 **Current gaps:**
 
-- The local journal is the only buffer. If the server stays unreachable longer than the journal's size limit lasts (64 MB on a data partition of about 220 MB), the oldest entries that were not uploaded yet are lost on both sides. Nothing raises an alert when uploads stop.
+- The local journal is the only buffer. If the server stays unreachable longer than the journal's size limit lasts (128 MB on a data partition of about 220 MB), the oldest entries that were not uploaded yet are lost on both sides. Nothing raises an alert when uploads stop.
 - Behind the TLS terminator all devices arrive from one address, so the server keeps one journal file for them; the certificate subject is in the terminator's log.
 - The device trusts the server certificate's chain to the configured CA, not a pinned server key.
 - The custom SELinux policy has no domain for `systemd-journal-upload`, only its systemd sandbox and the firewall limit it.

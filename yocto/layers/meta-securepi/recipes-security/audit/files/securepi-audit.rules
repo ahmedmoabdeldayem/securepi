@@ -1,0 +1,11 @@
+
+## Every start of a service makes systemd (PID 1) write several routine
+## records: start and stop (systemd logs both itself), its cgroup entering and
+## leaving the firewall sets, and loading its BPF programs. With timers that run every
+## minute they push older entries out of the size-limited journal. The same
+## records caused by any other process are kept, for example a firewall change
+## with nft.
+-a always,exclude -F msgtype=SERVICE_START -F pid=1
+-a always,exclude -F msgtype=SERVICE_STOP -F pid=1
+-a always,exclude -F msgtype=NETFILTER_CFG -F pid=1
+-a always,exclude -F msgtype=BPF -F pid=1
