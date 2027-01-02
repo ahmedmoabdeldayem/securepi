@@ -185,7 +185,7 @@ Modules are signed (`MODULE_SIG`), but unsigned modules are not refused yet: `MO
 
 There is no default password. The build needs the hash of your own one (`SECUREPI_LOGIN_HASH_FILE`) and stops without it, the `root` account is locked, and `sudo` asks for the password. The root filesystem is signed but not encrypted, so anyone holding the SD card can read the hash and try to guess the password offline. Use a long passphrase.
 
-**Current gap:** an interactive login still runs as `unconfined_t`, so whoever has the password is unrestricted root. The password cannot be changed on the device, only with a new release.
+**Current gaps:** an interactive login still runs as `unconfined_t`, so whoever has the password is unrestricted root. The password cannot be changed on the device, only with a new release. Programs can be started from `/tmp` (mounted `nosuid,nodev`, not `noexec`), and services have no memory limits, because the firmware starts the kernel with `cgroup_disable=memory`.
 
 ## 9. Toolchain hardening
 
