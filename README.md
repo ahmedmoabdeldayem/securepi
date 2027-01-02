@@ -149,7 +149,7 @@ The image boots with SELinux in enforcing mode and a targeted policy. Every proc
 
 It also gives device-mapper, login and syslog only the permissions LUKS and boot need. New domains are written in permissive mode, the rules are collected from the AVC log of a full run on the device, and then the domain is enforced.
 
-**Current gap:** the kernel is still built with `CONFIG_SECURITY_SELINUX_DEVELOP=y`, which lets root switch SELinux to permissive with `setenforce 0`. Turning this off is planned.
+Permissive mode is not built into the kernel (`CONFIG_SECURITY_SELINUX_DEVELOP=n`), so not even root can switch enforcing off with `setenforce 0`. Loading another policy or changing a boolean is locked as well (`secure_mode_policyload`, `secure_mode_setbool`), because a policy that allows everything would have the same effect. To write new policy rules, build a separate image with `SECUREPI_SELINUX_DEVELOP = "1"` and never use it on a deployed device.
 
 Implemented with the `selinux` distro feature, `DEFAULT_ENFORCING=enforcing`, the SELinux kernel options, `securepi-selinux-policy`, and a policy build step in `securepi-image.bb`. Requirements that are easy to miss (the `map` permission, `fd:use` on inherited descriptors, `filesystem:associate` for tmpfs) are commented in `securepi.te`.
 
@@ -164,13 +164,15 @@ Build-time config in `securepi-hardening.cfg` and runtime settings in `99-secure
 | `kptr_restrict=2`, `dmesg_restrict=1`, no `PROC_KCORE` | Leaking kernel addresses |
 | `STRICT_DEVMEM`, `IO_STRICT_DEVMEM` | Reading or writing physical memory through `/dev/mem` |
 | `DEBUG_FS_ALLOW_NONE`, `KGDB=n`, `MAGIC_SYSRQ=n` | Kernel debugger and SysRq on the reachable UART |
+| `MODULE_SIG_FORCE` | Loading a rootkit as a kernel module, also as root |
+| Lockdown LSM in integrity mode | Root changing the running kernel in other ways (`/dev/mem`, raw I/O ports, BPF writes to user memory) |
 | `KEXEC=n` | Loading a different kernel at runtime and bypassing secure boot |
 | `PANIC_ON_OOPS`, `PANIC_TIMEOUT=10`, hardware watchdog (`RuntimeWatchdogSec=15s`) | Running on after a kernel bug left memory in an unknown state, and a crashed or hung device staying down until someone power cycles it |
 | Yama with `ptrace_scope=1`, `suid_dumpable=0`, `core_pattern=\|/bin/false` | Reading other processes' memory, secrets in core dumps |
 | Network sysctls (`rp_filter`, no redirects or source routing, `syncookies`, no forwarding) | Spoofing, traffic redirection, SYN floods, routing through the device |
 | `printk` console level 4 | Firewall and other info messages flooding the serial console (they stay in `dmesg` and the logs) |
 
-Modules are signed (`MODULE_SIG`), but unsigned modules are not refused yet: `MODULE_SIG_FORCE` is planned. `/proc/config.gz` is also still enabled (`IKCONFIG_PROC`) and will be removed together with the SELinux develop option.
+Modules are signed with a key created during the kernel build, and the kernel loads no others (`MODULE_SIG_FORCE`). `/proc/config.gz` is not built in.
 
 ## 8. Attack surface
 
@@ -182,11 +184,12 @@ Modules are signed (`MODULE_SIG`), but unsigned modules are not refused yet: `MO
 | No separate syslog or klogd daemon: journald takes `/dev/log` and the kernel log itself | Two more daemons that see every log message |
 | Root login disabled, console user `securepi` | Logging in as root directly |
 | `noexec` on every RAM filesystem a user can write to (`/tmp`, `/var/tmp`, `/dev/shm`, `/run`, `/run/user/<uid>`), next to the read-only root and the `noexec` data partition | Starting a program an attacker copied to the device. Scripts passed to an interpreter (`sh file`, `python3 file`) still run |
+| Memory limits: 512 MB per service, half of the RAM and 1024 tasks for all logins of one user. `cgroup_enable=memory` overrides the `cgroup_disable=memory` of the Raspberry Pi device tree | One leaking or attacked service taking the whole device down. `tpm-luks-unlock` has no limit, the LUKS2 key derivation needs up to 1 GiB |
 | SUID allowlist: only `sudo`, `unix_chkpwd` and the D-Bus activation helper (message bus group only) keep the SUID bit, and the build fails on any other SUID or SGID file | Privilege escalation through setuid programs the device does not need (`su`, `newgrp`, `mount`, `umount`, `seunshare` had it before) |
 
 There is no default password. The build needs the hash of your own one (`SECUREPI_LOGIN_HASH_FILE`) and stops without it, the `root` account is locked, and `sudo` asks for the password. The root filesystem is signed but not encrypted, so anyone holding the SD card can read the hash and try to guess the password offline. Use a long passphrase.
 
-**Current gaps:** an interactive login still runs as `unconfined_t`, so whoever has the password is unrestricted root. The password cannot be changed on the device, only with a new release. Services have no memory limits, because the firmware starts the kernel with `cgroup_disable=memory`.
+**Current gaps:** an interactive login still runs as `unconfined_t`, so whoever has the password is unrestricted root. The password cannot be changed on the device, only with a new release.
 
 ## 9. Toolchain hardening
 
@@ -214,7 +217,7 @@ EL1    Linux                 /dev/tee0 for clients, /dev/teepriv0 for tee-suppli
 - **TA signing:** OP-TEE only loads TAs signed with our own RSA-3072 key (`OPTEE_TA_SIGN_KEY` in `securepi.conf`). Its public half is built into OP-TEE, which is itself inside the signed `boot.img`, and the TA files sit on the dm-verity root, so neither the trusted key nor the TAs can be swapped from Linux. TAs signed with OP-TEE's public development key are refused.
 - **FIT check:** U-Boot loads its control DTB with the FIT public key outside the OP-TEE reserved memory, and resets if that load fails instead of booting with hash checks only.
 
-**Current gaps:** the Pi 5 has no TrustZone memory controller, so secure RAM is kept away from Linux by the reserved-memory node only. A kernel exploit or an unsigned kernel module (see `MODULE_SIG_FORCE` above) could still read it. There is no hardware unique key and no RPMB, so secure storage is encrypted with a fixed key and has no rollback protection. The image still ships the OP-TEE example TAs, which log to the debug UART.
+**Current gaps:** the Pi 5 has no TrustZone memory controller, so secure RAM is kept away from Linux by the reserved-memory node only. A kernel exploit could still read it. There is no hardware unique key and no RPMB, so secure storage is encrypted with a fixed key and has no rollback protection. The image still ships the OP-TEE example TAs, which log to the debug UART.
 
 ## 11. Updates (RAUC A/B)
 
@@ -788,6 +791,12 @@ Each control was checked the same way: run the attack against a build without th
 | Start a program copied to `/tmp`, `/var/tmp`, `/dev/shm`, `/run/lock` or `/run/user/<uid>` | It runs | Permission denied | `noexec` |
 | `su root` as `securepi` | Root shell | Fails, root account locked | No root login |
 | Child process trying to gain privileges | Works | Blocked, `NoNewPrivs` is `1` | `NoNewPrivileges` |
+| `setenforce 0` as root | SELinux permissive | `Invalid argument`, stays enforcing | `SECURITY_SELINUX_DEVELOP=n` |
+| Load a SELinux policy as root, with `load_policy` or directly through `/sys/fs/selinux/load` | Loaded | `Permission denied`, and the lock cannot be turned off | `secure_mode_policyload` |
+| Load a kernel module without its signature, or with one byte changed, as root | Loaded with a warning | `Key was rejected by service`, the original still loads | `MODULE_SIG_FORCE` |
+| Open `/dev/mem` or switch lockdown off as root | `/dev/mem` opens | `Operation not permitted` for both | Lockdown LSM |
+| A service allocates 700 MB | No limit | Killed at 512 MB, nothing else affected. 300 MB still works | `MemoryMax=` |
+| Read `/proc/config.gz` as a normal user | The full kernel configuration | File gone | `IKCONFIG=n` |
 | Read kernel memory through `/proc/kcore` | File present | File gone | `PROC_KCORE=n` |
 | `mount -o remount,rw /` and write a backdoor | Worked | Closed by dm-verity (below) | dm-verity |
 

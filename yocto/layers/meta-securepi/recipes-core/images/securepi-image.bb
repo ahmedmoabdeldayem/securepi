@@ -109,6 +109,15 @@ selinux_load_modules() {
         echo "ssh_sysadm_login=1" >> ${IMAGE_ROOTFS}/var/lib/selinux/targeted/active/booleans.local
     fi
 
+    # Without these, root could load a policy that allows everything, which is
+    # the same as permissive mode. They are in effect as soon as init has loaded
+    # the policy, and nothing but a reboot could turn them off. Left off in
+    # builds for writing policy.
+    if [ "${SECUREPI_SELINUX_DEVELOP}" != "1" ]; then
+        echo "secure_mode_policyload=1" >> ${IMAGE_ROOTFS}/var/lib/selinux/targeted/active/booleans.local
+        echo "secure_mode_setbool=1" >> ${IMAGE_ROOTFS}/var/lib/selinux/targeted/active/booleans.local
+    fi
+
     # Rebuild the compiled policy binary.  Temporarily replace semanage.conf so
     # libsemanage uses native setfiles / sefcontext_compile, not the ARM copies.
     cp "$SEMANAGE" "${SEMANAGE}.bak"

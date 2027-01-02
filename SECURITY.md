@@ -49,10 +49,11 @@ practice on a board you can afford to lose before enabling OTP locking.
 Features marked Done in the README are implemented and were tested on hardware.
 Features marked In progress or Planned are not implemented and give no
 protection.
-The README also lists the known gaps in the current image, for example that the
-kernel still allows `setenforce 0` and does not yet refuse unsigned modules, and
-that OP-TEE on the Pi 5 has no hardware memory isolation and no hardware unique
-key. The TPM bus encryption protects against a passive sniffer only, not against
+The README also lists the known gaps in the current image, for example that
+OP-TEE on the Pi 5 has no hardware memory isolation and no hardware unique key.
+Debugging the ARM cores over JTAG has to be enabled in `config.txt`, which is part
+of the signed `boot.img` and does not enable it. The separate JTAG port of the
+VideoCore processor is not locked in OTP. The TPM bus encryption protects against a passive sniffer only, not against
 an active device placed between the SoC and the TPM. For updates, `autoboot.txt`
 is not signed, and root on the device can reset the rollback floor because the
 TPM owner hierarchy has no password. The nftables firewall ties outbound
