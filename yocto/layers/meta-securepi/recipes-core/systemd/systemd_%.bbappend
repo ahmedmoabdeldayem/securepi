@@ -27,6 +27,9 @@ SRC_URI:append = " file://80-wired-securepi.conf"
 # /etc/fstab, see base-files)
 SRC_URI:append = " file://tmp-noexec.conf file://user-runtime-dir-noexec.conf"
 
+# PID 1 leaks two netlink replies per NFTSet= change, see the patch
+SRC_URI:append = " file://0001-sd-netlink-do-not-request-ACKs-for-nfnl-batch-begin-and-end.patch"
+
 # Memory and process limits, see the files
 SRC_URI:append = " file://memory-service.conf file://memory-luks-unlock.conf file://limits-user-slice.conf"
 

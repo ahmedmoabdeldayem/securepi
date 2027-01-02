@@ -1,0 +1,29 @@
+Subject: [PATCH] sd-netlink: do not request ACKs for nfnl batch begin and end
+
+Since v6.10 (bf2ac490d28c) the kernel acknowledges the batch begin and end
+messages if NLM_F_ACK is set. sd_nfnl_call_batch() only reads the replies to
+the messages in between, so every NFTSet= change leaves two replies in the
+receive queue of PID 1. After 32768 changes the queue is full and each further
+change logs "Failed to add NFT set ... No buffer space available".
+
+Upstream reads and drops these replies since 691d63dbddcb, which depends on
+later sd-netlink changes. Not asking for them gives the same result here.
+
+Upstream-Status: Inappropriate [fixed differently upstream]
+---
+ src/libsystemd/sd-netlink/netlink-message-nfnl.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+--- a/src/libsystemd/sd-netlink/netlink-message-nfnl.c
++++ b/src/libsystemd/sd-netlink/netlink-message-nfnl.c
+@@ -86,6 +86,10 @@
+         if (r < 0)
+                 return r;
+ 
++        /* Since v6.10 the kernel also acknowledges batch begin and end when asked to. Nobody reads these
++         * replies, so they would pile up in the receive queue until it is full. Errors are sent anyway. */
++        m->hdr->nlmsg_flags &= ~NLM_F_ACK;
++
+         r = nfnl_message_set_res_id(m, subsys);
+         if (r < 0)
+                 return r;
