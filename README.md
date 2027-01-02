@@ -232,7 +232,7 @@ The device updates itself without ever overwriting the system it is running from
 | Tryboot | A one-shot firmware flag: the next reboot uses the `[tryboot]` section of `autoboot.txt` once. The firmware clears the flag, so any later reboot goes back to `[all]`. |
 | Commit | Making the new slot the default (`[all]`) after it proved that it works. |
 
-[RAUC](https://rauc.io) 1.15 does the work (layer `meta-rauc`, branch scarthgap). It runs as a D-Bus service (`rauc.service`); the `rauc` command line tool sends it requests. The Pi 5 firmware has no bootloader environment RAUC knows about, so the slot switching is a small custom backend that edits `autoboot.txt` and sets the tryboot flag.
+[RAUC](https://rauc.io) 1.15 does the work (layer `meta-rauc`, branch scarthgap). It runs as a D-Bus service (`rauc.service`); the `rauc` command line tool sends it requests. Only root may do that: the D-Bus policy RAUC ships lets every local user install bundles and switch slots, so the build replaces it. The Pi 5 firmware has no bootloader environment RAUC knows about, so the slot switching is a small custom backend that edits `autoboot.txt` and sets the tryboot flag.
 
 ### How an update runs
 
@@ -386,6 +386,7 @@ The server is not trusted. The version file only decides whether an install is a
 By hand on the console:
 
 ```bash
+# as root
 rauc info update.raucb                   # signer, compatible, version, images
 rauc install update.raucb                # from a local file
 rauc install https://server/update.raucb # or streamed from a web server
@@ -853,6 +854,7 @@ The partition was restored afterwards by writing `rootfs.ext4.verity` back with 
 | Re-sign a real bundle with a self-made CA that copies our certificate names | `unable to get local issuer certificate`, nothing written | Keyring on the dm-verity root |
 | Install an older release that is genuinely signed | Before: accepted, and the update even got its own sealed data key. After: `bundle version 1.0 is older than the running 1.1, refusing the downgrade` | Pre-install version check |
 | Install a signed bundle with a newer version string but an older security version (1.6 with security version 0 on a device whose floor is 1) | `bundle security version 0 is below the rollback floor 1, refusing it` | Rollback floor in the TPM |
+| Ask the update service to install a bundle as a normal user, over D-Bus | Before: the request was accepted, only the bundle checks were left. After: `Access denied` | D-Bus policy, root only |
 | Overwrite the rollback floor index in the TPM with zeros | `inconsistent attributes`, bits can only be set | TPM NV bit field |
 | A trial boot that never completes | Rebooted by the deadline 302 s after power on | Trial boot timeout |
 | Cut the power while the new root filesystem is written (48 %) | Boots the committed slot, same PCR 8, data unlocked, `autoboot.txt` unchanged | A/B slots, commit only after a good boot |
