@@ -4,6 +4,10 @@
 FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
 SRC_URI:append = " file://securepi-hardening.cfg"
 
+# SELinux permissive mode only in builds for writing policy
+SECUREPI_SELINUX_CFG = "${@'securepi-selinux-develop.cfg' if d.getVar('SECUREPI_SELINUX_DEVELOP') == '1' else 'securepi-selinux-enforce.cfg'}"
+SRC_URI:append = " file://${SECUREPI_SELINUX_CFG}"
+
 # linux-raspberrypi.inc hardcodes UBOOT_LOADADDRESS = 0x8000 (kernel TEXT_OFFSET).
 # With the FIT image loaded at kernel_addr_r = 0x80000 (U-Boot default for RPi),
 # the uncompressed kernel copy to 0x8000 triggers U-Boot's overlap safety check:
@@ -20,7 +24,9 @@ UBOOT_ENTRYPOINT = "0x02000000"
 # symbols, or values overridden later. Every security option must be provably on.
 do_configure:append() {
     FRAG="${WORKDIR}/securepi-hardening.cfg"
-    [ -f "$FRAG" ] || bbfatal "securepi-hardening.cfg not in WORKDIR: fragment not in SRC_URI?"
+    SELINUX_FRAG="${WORKDIR}/${SECUREPI_SELINUX_CFG}"
+    [ -f "$FRAG" ] && [ -f "$SELINUX_FRAG" ] || bbfatal "kernel config fragments not in WORKDIR: not in SRC_URI?"
+    cat "$FRAG" "$SELINUX_FRAG" > "${WORKDIR}/all-fragments"
     MISSING=""
     while read -r LINE; do
         case "$LINE" in
@@ -32,7 +38,7 @@ do_configure:append() {
                 grep -qxF "$LINE" "${B}/.config" || MISSING="$MISSING $LINE"
                 ;;
         esac
-    done < "$FRAG"
+    done < "${WORKDIR}/all-fragments"
     if [ -n "$MISSING" ]; then
         for M in $MISSING; do
             SYM=${M%%=*}
@@ -42,8 +48,11 @@ do_configure:append() {
     fi
     # CONFIG_LSM may name an LSM that is not built in, the kernel then skips it
     for LSM in $(sed -n 's/^CONFIG_LSM="\(.*\)"$/\1/p' "${B}/.config" | tr ',' ' '); do
-        [ "$LSM" = "capability" ] && continue
-        SYM="CONFIG_SECURITY_$(echo "$LSM" | tr 'a-z' 'A-Z')"
+        case "$LSM" in
+            capability) continue ;;
+            lockdown) SYM="CONFIG_SECURITY_LOCKDOWN_LSM" ;;
+            *) SYM="CONFIG_SECURITY_$(echo "$LSM" | tr 'a-z' 'A-Z')" ;;
+        esac
         grep -qx "${SYM}=y" "${B}/.config" || bbfatal "CONFIG_LSM lists $LSM, but $SYM is not built in"
     done
     bbnote "securepi-hardening.cfg: all options verified in .config"

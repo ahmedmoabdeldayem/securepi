@@ -27,7 +27,20 @@ SRC_URI:append = " file://80-wired-securepi.conf"
 # /etc/fstab, see base-files)
 SRC_URI:append = " file://tmp-noexec.conf file://user-runtime-dir-noexec.conf"
 
+# Memory and process limits, see the files
+SRC_URI:append = " file://memory-service.conf file://memory-luks-unlock.conf file://limits-user-slice.conf"
+
 do_install:append() {
+    install -d ${D}${systemd_unitdir}/system/service.d
+    install -m 0644 ${WORKDIR}/memory-service.conf \
+        ${D}${systemd_unitdir}/system/service.d/20-securepi-memory.conf
+    install -d ${D}${systemd_unitdir}/system/tpm-luks-unlock.service.d
+    install -m 0644 ${WORKDIR}/memory-luks-unlock.conf \
+        ${D}${systemd_unitdir}/system/tpm-luks-unlock.service.d/50-securepi-memory.conf
+    install -d ${D}${systemd_unitdir}/system/user-.slice.d
+    install -m 0644 ${WORKDIR}/limits-user-slice.conf \
+        ${D}${systemd_unitdir}/system/user-.slice.d/50-securepi-limits.conf
+
     install -d ${D}${systemd_unitdir}/system/tmp.mount.d
     install -m 0644 ${WORKDIR}/tmp-noexec.conf \
         ${D}${systemd_unitdir}/system/tmp.mount.d/securepi-noexec.conf
