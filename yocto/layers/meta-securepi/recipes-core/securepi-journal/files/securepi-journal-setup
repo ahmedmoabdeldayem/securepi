@@ -13,6 +13,31 @@ MID=/run/securedata/machine-id
 # symlinks (SELinux), so it gets the real path
 TARGET=$(readlink -f /var/log)/journal
 
+# Name for a journal file moved in by hand, in the pattern journald gives
+# archived files (<prefix>@<realtime usec>-<random>.journal~): journald only
+# vacuums files whose name it can parse, and others would stay forever and
+# push the newest entries out of the size limit
+archive_name() {
+    printf '%s@%016x-%s.journal~' "$1" "$(( $2 * 1000000 ))" \
+        "$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+}
+
+# Turn the active journal file $1 into an archived one in the device's
+# directory. The copy leaves out the unused part of the file, which journald
+# allocates in advance.
+archive() {
+    NAME=${1##*/}
+    NEW=$DIR/$ID/$(archive_name "${NAME%.journal}" "$(stat -c %Y "$1")")
+    if cp -a --sparse=always "$1" "$NEW.tmp"; then
+        mv "$NEW.tmp" "$NEW"
+        rm -f "$1"
+    else
+        # No space for a copy
+        rm -f "$NEW.tmp"
+        mv "$1" "$NEW"
+    fi
+}
+
 if [ "${1:-start}" = stop ]; then
     journalctl --relinquish-var
     umount "$TARGET"
@@ -52,6 +77,17 @@ for OLD in "$DIR"/*; do
     fi
 done
 install -d -m 2755 -g systemd-journal "$DIR/$ID"
+rm -f "$DIR/$ID"/*.tmp
+
+# Start a new file on every boot. journald seals a file when it closes it, and
+# seals the same period a second time if it continues that file later, which
+# journalctl --verify reports as a broken seal.
+for F in "$DIR/$ID"/system.journal "$DIR/$ID"/user-*[0-9].journal; do
+    case "$F" in *@*) continue ;; esac
+    if [ -e "$F" ]; then
+        archive "$F"
+    fi
+done
 restorecon -R "$DIR"
 
 # Created from this script the mount point would be labelled as a boot
@@ -59,15 +95,6 @@ restorecon -R "$DIR"
 install -d "$TARGET"
 restorecon "$TARGET"
 mount --bind "$DIR" "$TARGET"
-
-# Name for a journal file moved in by hand, in the pattern journald gives
-# archived files (<prefix>@<realtime usec>-<random>.journal~): journald only
-# vacuums files whose name it can parse, and others would stay forever and
-# push the newest entries out of the size limit
-archive_name() {
-    printf '%s@%016x-%s.journal~' "$1" "$(( $2 * 1000000 ))" \
-        "$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
-}
 
 # Files moved in with an unparsable name by an earlier release
 for F in "$DIR/$ID"/*@boot-*.journal~; do
@@ -85,8 +112,7 @@ if [ "$BOOT_ID" != "$ID" ]; then
     systemctl restart systemd-journald
     for F in /run/log/journal/"$BOOT_ID"/*.journal; do
         if [ -e "$F" ]; then
-            NAME=${F##*/}
-            mv "$F" "$DIR/$ID/$(archive_name "${NAME%.journal}" "$(stat -c %Y "$F")")"
+            archive "$F"
         fi
     done
 fi

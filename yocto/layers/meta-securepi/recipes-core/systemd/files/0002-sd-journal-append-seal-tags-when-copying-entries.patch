@@ -1,0 +1,35 @@
+Subject: [PATCH] sd-journal: append seal tags when copying entries
+
+journal_file_append_entry() moves the sealing key on before it writes an entry
+of a later period, journal_file_copy_entry() does not. After a boot the key is
+still at the period of the last shutdown, so the entries flushed from /run get
+a tag of a period that ended before they were logged, and journalctl --verify
+fails with "tag/entry realtime timestamp out of synchronization".
+
+See https://github.com/systemd/systemd/issues/17833
+
+Upstream-Status: Pending
+---
+ src/libsystemd/sd-journal/journal-file.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+--- a/src/libsystemd/sd-journal/journal-file.c
++++ b/src/libsystemd/sd-journal/journal-file.c
+@@ -4448,6 +4448,17 @@
+         if (n == 0)
+                 return 0;
+ 
++#if HAVE_GCRYPT
++        r = journal_file_maybe_append_tag(to, ts.realtime);
++        if (r < 0)
++                return r;
++
++        /* Writing the tag may have moved the mapping of the entry */
++        r = journal_file_move_to_object(from, OBJECT_ENTRY, p, &o);
++        if (r < 0)
++                return r;
++#endif
++
+         if (n < ALLOCA_MAX / sizeof(EntryItem) / 2)
+                 items = newa(EntryItem, n);
+         else {

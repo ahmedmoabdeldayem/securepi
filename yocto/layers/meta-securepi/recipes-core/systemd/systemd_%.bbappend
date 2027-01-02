@@ -30,6 +30,10 @@ SRC_URI:append = " file://tmp-noexec.conf file://user-runtime-dir-noexec.conf"
 # PID 1 leaks two netlink replies per NFTSet= change, see the patch
 SRC_URI:append = " file://0001-sd-netlink-do-not-request-ACKs-for-nfnl-batch-begin-and-end.patch"
 
+# Entries moved from RAM to the sealed journal at boot fail the verification
+# without this, see the patch
+SRC_URI:append = " file://0002-sd-journal-append-seal-tags-when-copying-entries.patch"
+
 # Memory and process limits, see the files
 SRC_URI:append = " file://memory-service.conf file://memory-luks-unlock.conf file://limits-user-slice.conf"
 

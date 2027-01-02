@@ -14,7 +14,8 @@ inherit systemd allarch
 SYSTEMD_SERVICE:${PN} = "securepi-journal.service"
 SYSTEMD_AUTO_ENABLE:${PN} = "enable"
 
-RDEPENDS:${PN} = "tpm-luks-unlock"
+# coreutils: cp --sparse
+RDEPENDS:${PN} = "tpm-luks-unlock coreutils"
 
 do_install() {
     install -d ${D}${nonarch_libdir}/systemd/journald.conf.d

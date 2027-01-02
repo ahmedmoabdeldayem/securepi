@@ -551,6 +551,7 @@ All logs go to one place, the systemd journal. There is no separate syslog daemo
 | `SystemMaxUse=128M`, oldest entries removed first | A log flood filling the data partition |
 | Audit records that systemd itself causes with every service start (start, stop, firewall set, BPF load) are not recorded. The same records from any other process are | Routine entries of services that run every minute pushing out older entries within hours |
 | Forward Secure Sealing (`Seal=yes`, systemd built with `gcrypt`): the sealing key on the device moves forward every 15 minutes and the old one is erased | Changing entries sealed before a compromise without `journalctl --verify` noticing |
+| One journal file for all users (`SplitMode=none`) and a new file on every boot | False alarms: systemd shares the sealing key between open files and seals a period twice when it continues a closed file, and both break the verification of an untouched journal |
 
 The read-only root has no machine ID, so systemd generates a random one at every boot. The journal directory and the sealing key depend on it, so `securepi-journal.service` creates one per device on the data partition, bind-mounts it on `/etc/machine-id` and restarts journald with it.
 
@@ -563,7 +564,7 @@ journalctl --verify --verify-key=<verification key>
 **Current gaps:**
 
 - Root on the device can still delete the journal, or the whole data partition. Sealing only shows that sealed entries were changed. Copying every entry off the device as it is written (remote logging, section 15) is what makes deleting pointless.
-- `journalctl --verify` can report `Tag failed verification` for journal files that were open across a journald restart or a rotation, which the boot does on purpose to switch to the device's machine ID. Files written after a clean start verify. Treat a failure as a reason to look, not as proof of tampering.
+- `journalctl --verify` can fail for the file journald is writing at that moment. Run `journalctl --rotate` first. It also fails for a file that was closed and continued, for example after `systemctl restart systemd-journald` by hand.
 - Entries from the part of the boot before the data partition is unlocked are not sealed.
 - Services started before the unlock keep the random machine ID of that boot.
 
