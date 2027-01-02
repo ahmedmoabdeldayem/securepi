@@ -181,11 +181,12 @@ Modules are signed (`MODULE_SIG`), but unsigned modules are not refused yet: `MO
 | No SUID busybox (`BUSYBOX_SPLIT_SUID=0`) | A common local privilege escalation path |
 | No separate syslog or klogd daemon: journald takes `/dev/log` and the kernel log itself | Two more daemons that see every log message |
 | Root login disabled, console user `securepi` | Logging in as root directly |
+| `noexec` on every RAM filesystem a user can write to (`/tmp`, `/var/tmp`, `/dev/shm`, `/run`, `/run/user/<uid>`), next to the read-only root and the `noexec` data partition | Starting a program an attacker copied to the device. Scripts passed to an interpreter (`sh file`, `python3 file`) still run |
 | SUID allowlist: only `sudo`, `unix_chkpwd` and the D-Bus activation helper (message bus group only) keep the SUID bit, and the build fails on any other SUID or SGID file | Privilege escalation through setuid programs the device does not need (`su`, `newgrp`, `mount`, `umount`, `seunshare` had it before) |
 
 There is no default password. The build needs the hash of your own one (`SECUREPI_LOGIN_HASH_FILE`) and stops without it, the `root` account is locked, and `sudo` asks for the password. The root filesystem is signed but not encrypted, so anyone holding the SD card can read the hash and try to guess the password offline. Use a long passphrase.
 
-**Current gaps:** an interactive login still runs as `unconfined_t`, so whoever has the password is unrestricted root. The password cannot be changed on the device, only with a new release. Programs can be started from `/tmp` (mounted `nosuid,nodev`, not `noexec`), and services have no memory limits, because the firmware starts the kernel with `cgroup_disable=memory`.
+**Current gaps:** an interactive login still runs as `unconfined_t`, so whoever has the password is unrestricted root. The password cannot be changed on the device, only with a new release. Services have no memory limits, because the firmware starts the kernel with `cgroup_disable=memory`.
 
 ## 9. Toolchain hardening
 
@@ -784,6 +785,7 @@ Each control was checked the same way: run the attack against a build without th
 | Read boot-time addresses with `dmesg` | Full kernel log | Denied for non-root | `dmesg_restrict=1` |
 | `cat /proc/1/maps` as another user | Address layout of PID 1 | Permission denied | Kernel ptrace access check |
 | Read `/proc/<pid>/mem` of an unrelated process of the same user | Its memory | Permission denied, only its own child processes stay readable | Yama, `ptrace_scope=1` |
+| Start a program copied to `/tmp`, `/var/tmp`, `/dev/shm`, `/run/lock` or `/run/user/<uid>` | It runs | Permission denied | `noexec` |
 | `su root` as `securepi` | Root shell | Fails, root account locked | No root login |
 | Child process trying to gain privileges | Works | Blocked, `NoNewPrivs` is `1` | `NoNewPrivileges` |
 | Read kernel memory through `/proc/kcore` | File present | File gone | `PROC_KCORE=n` |

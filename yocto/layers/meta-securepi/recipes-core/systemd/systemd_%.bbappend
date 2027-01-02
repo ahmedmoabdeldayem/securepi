@@ -23,7 +23,19 @@ SRC_URI:append = " file://10-securepi-watchdog.conf"
 # IPv6 addresses not derived from the MAC address, see the file
 SRC_URI:append = " file://80-wired-securepi.conf"
 
+# No programs from the RAM filesystems users can write to (the others are in
+# /etc/fstab, see base-files)
+SRC_URI:append = " file://tmp-noexec.conf file://user-runtime-dir-noexec.conf"
+
 do_install:append() {
+    install -d ${D}${systemd_unitdir}/system/tmp.mount.d
+    install -m 0644 ${WORKDIR}/tmp-noexec.conf \
+        ${D}${systemd_unitdir}/system/tmp.mount.d/securepi-noexec.conf
+
+    install -d ${D}${systemd_unitdir}/system/user-runtime-dir@.service.d
+    install -m 0644 ${WORKDIR}/user-runtime-dir-noexec.conf \
+        ${D}${systemd_unitdir}/system/user-runtime-dir@.service.d/securepi-noexec.conf
+
     install -d ${D}${systemd_unitdir}/system/systemd-rfkill.service.d
     install -m 0644 ${WORKDIR}/rfkill-after-volatile-binds.conf \
         ${D}${systemd_unitdir}/system/systemd-rfkill.service.d/rfkill-after-volatile-binds.conf
