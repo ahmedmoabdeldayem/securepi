@@ -2,10 +2,12 @@
 set -e
 
 . /usr/lib/securepi/tpm-luks-common.sh
+. /usr/lib/securepi/device-secret.sh
 # mdev on this image doesn't post the dm uevent semaphore, and without this
 # cryptsetup hangs indefinitely waiting for a udev event that never arrives
 export DM_DISABLE_UDEV=1
 
+DEV=/dev/mmcblk0p6
 WORKDIR=$(mktemp -d /tmp/tpm-luks.XXXXXX)
 cleanup() {
     rm -rf "$WORKDIR"
@@ -36,10 +38,36 @@ tpm2_sessionconfig "$WORKDIR/pol.ctx" --enable-encrypt
 # digest, secure-boot flags and EEPROM version. PCRs 0-7 stay zero on RPi5.
 tpm2_policypcr -S "$WORKDIR/pol.ctx" -l sha256:8
 
-tpm2_unseal -c "$WORKDIR/sealed.ctx" -p "session:$WORKDIR/pol.ctx" \
-    | cryptsetup luksOpen /dev/mmcblk0p6 securedata --key-file=-
-
+tpm2_unseal -c "$WORKDIR/sealed.ctx" -p "session:$WORKDIR/pol.ctx" -o "$WORKDIR/key"
 tpm2_flushcontext "$WORKDIR/pol.ctx"
+
+# The passphrases reach cryptsetup on a pipe: it runs in the SELinux domain
+# lvm_t, which may not read files in /tmp
+open_data() {
+    cat "$1" | cryptsetup luksOpen "$DEV" securedata --key-file=-
+}
+
+if ! bind_to_device "$WORKDIR/key" "$WORKDIR/bound"; then
+    echo "No device secret in OTP: the data partition depends on the TPM only"
+    open_data "$WORKDIR/key"
+elif open_data "$WORKDIR/bound"; then
+    # An update has to be able to fall back to a release that only knows the
+    # TPM's key. Once it is committed, the other slot has no sealed key left.
+    case "$SLOT" in A) OTHER=B ;; *) OTHER=A ;; esac
+    if ! tpm2_nvreadpublic "$(nv_priv "$OTHER")" >/dev/null 2>&1; then
+        retire_unbound_keys "$DEV" "$WORKDIR/bound" ||
+            echo "Keyslots that are not bound to this board could not be removed" >&2
+    fi
+else
+    # Provisioned before the device secret existed: add the bound passphrase
+    open_data "$WORKDIR/key"
+    if cat "$WORKDIR/key" "$WORKDIR/bound" | cryptsetup luksAddKey --batch-mode \
+        --key-file=- --keyfile-size="$(wc -c < "$WORKDIR/key")" "$DEV" -; then
+        echo "Data partition bound to this board"
+    else
+        echo "Binding the data partition to this board failed" >&2
+    fi
+fi
 
 mkdir -p /run/securedata
 mount -o nosuid,nodev,noexec /dev/mapper/securedata /run/securedata

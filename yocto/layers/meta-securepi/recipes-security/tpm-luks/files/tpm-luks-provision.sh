@@ -14,6 +14,7 @@
 set -eu
 
 . /usr/lib/securepi/tpm-luks-common.sh
+. /usr/lib/securepi/device-secret.sh
 # mdev doesn't post the dm uevent semaphore: cryptsetup hangs without this
 export DM_DISABLE_UDEV=1
 
@@ -47,12 +48,19 @@ cryptsetup close securedata 2>/dev/null || true
 # 64 B fits the TPM's 128 B limit for sealed data objects.
 head -c 64 /dev/urandom > "$WORKDIR/key"
 
+# The TPM gets this key, LUKS the passphrase bound to this board (see
+# device-secret.sh), if the board has a device secret
+if ! bind_to_device "$WORKDIR/key" "$WORKDIR/luks"; then
+    echo "No device secret in OTP: the data partition will depend on the TPM only"
+    cp "$WORKDIR/key" "$WORKDIR/luks"
+fi
+
 # Key goes to cryptsetup on stdin, like tpm-luks-unlock does. cryptsetup runs in
 # the SELinux domain lvm_t, which may not open root's files in /tmp (user_tmp_t).
 # That fails with "Failed to open key file." and no AVC (dontaudit rule).
 echo "== LUKS2 format ${DEV}"
-cat "$WORKDIR/key" | cryptsetup luksFormat --type luks2 --batch-mode --key-file=- "$DEV"
-cat "$WORKDIR/key" | cryptsetup open --key-file=- "$DEV" securedata
+cat "$WORKDIR/luks" | cryptsetup luksFormat --type luks2 --batch-mode --key-file=- "$DEV"
+cat "$WORKDIR/luks" | cryptsetup open --key-file=- "$DEV" securedata
 mke2fs -q -t ext4 -L securedata /dev/mapper/securedata
 cryptsetup close securedata
 

@@ -102,6 +102,10 @@ The TPM (Infineon SLB9672 on the GPIO header) makes the data partition open only
 
 PCR 8 is a plain SHA-256 chain, so the expected value can be computed off-device from the `boot.img` hash before flashing. The device does the same before an update to seal the data key for the new slot (section 11).
 
+**Binding to the board.** The same property helps an attacker who takes the SD card and the TPM: the TPM is a module on the GPIO header, and in another computer it releases its key to anyone who extends the right values into PCR 8. The LUKS passphrase is therefore not the key from the TPM but `HMAC-SHA256(device secret, TPM key)` (`device-secret.sh`). The device secret is the 256-bit device unique private key in the OTP fuses of the SoC. It never leaves the board, and the board only starts software from the signed `boot.img`. A data partition that was provisioned before the secret was written gets the bound passphrase on the next boot, and the keyslot of the TPM's key is removed once no slot needs it any more.
+
+**Current gap:** a board whose device secret was never written (all zero) has no such binding, and the data partition then depends on the TPM only. `tpm-luks-unlock` logs this on every boot. Writing OTP is permanent, so the image does not do it by itself.
+
 A verifier enrolls each device once. `securepi-attest enroll <dir>` exports the manufacturer EK certificate (NV `0x01C0000A`), the EK and the AK. The verifier:
 
 1. checks the EK certificate against the TPM vendor CA (Infineon OPTIGA ECC Root CA 2, pinned by fingerprint) and that it certifies this EK,
